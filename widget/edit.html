@@ -1,0 +1,97 @@
+<!-- Copyright start
+  MIT License
+  Copyright (c) 2026 Fortinet Inc
+  Copyright end -->
+<!-- EDIT template -- SOAR opens this as a $uibModal, so the template MUST
+     carry its own modal shell (modal-header/body/footer). A bare div with a
+     footer renders unstyled: without .modal-body the platform's form styles
+     never reach the rows and every label draws as a full-width band.
+     Bind to object properties (config.X), never bare words -- the modal is a
+     child scope and a bare ng-model write would shadow the parent. -->
+<form data-ng-submit="save()" class="noMargin" name="editZtpRunReportForm" novalidate
+      data-testid="ztp-rr-edit-form">
+  <div class="modal-header">
+    <h3 class="modal-title col-md-9">ZTP Run Report -- Settings</h3>
+    <button type="button" class="close" data-ng-click="cancel()" data-dismiss="modal"
+            data-testid="cfg-close" aria-label="Close" id="close-edit-widget-form-btn">
+      <div aria-hidden="true" class="version-button">+</div>
+    </button>
+  </div>
+
+  <div class="modal-body">
+    <div class="form-group">
+      <label for="rr-cfg-title" class="control-label">Title</label>
+      <input id="rr-cfg-title" name="title" type="text" class="form-control"
+             data-ng-model="config.title" data-testid="cfg-title">
+    </div>
+
+    <div class="form-group">
+      <label for="rr-cfg-scope" class="control-label">Which steps count per device</label>
+      <select id="rr-cfg-scope" name="scope" class="form-control"
+              data-ng-model="config.scope"
+              data-ng-options="o.v as o.label for o in scopeOptions"
+              data-testid="cfg-scope"></select>
+      <small class="help-block">
+        A device accumulates one step record per step per run. "Latest" answers
+        "did the run that just happened break?"; "every run" answers "has this
+        device ever broken?".
+      </small>
+    </div>
+
+    <div class="form-group">
+      <label for="rr-cfg-group-limit" class="control-label">Run-group rows to show</label>
+      <input id="rr-cfg-group-limit" name="runGroupLimit" type="number" min="1" max="500"
+             class="form-control" data-ng-model="config.runGroupLimit"
+             data-testid="cfg-group-limit">
+    </div>
+
+    <div class="form-group">
+      <label for="rr-cfg-step-page" class="control-label">Step records to fetch</label>
+      <input id="rr-cfg-step-page" name="stepPage" type="number" min="50" max="5000"
+             class="form-control" data-ng-model="config.stepPage"
+             data-testid="cfg-step-page">
+      <small class="help-block">
+        The platform serves 30 per page unless asked otherwise. If the widget
+        reports partial data, raise this.
+      </small>
+    </div>
+
+    <div class="form-group">
+      <label for="rr-cfg-group-page" class="control-label">Run-group records to fetch</label>
+      <input id="rr-cfg-group-page" name="groupPage" type="number" min="10" max="2000"
+             class="form-control" data-ng-model="config.groupPage"
+             data-testid="cfg-group-page">
+    </div>
+
+    <div class="form-group">
+      <label for="rr-cfg-refresh" class="control-label">Auto-refresh (seconds, 0 = manual only)</label>
+      <input id="rr-cfg-refresh" name="refreshSecs" type="number" min="0" max="3600"
+             class="form-control" data-ng-model="config.refreshSecs"
+             data-testid="cfg-refresh">
+    </div>
+
+    <div class="form-group">
+      <div class="checkbox">
+        <label for="rr-cfg-trend">
+          <input id="rr-cfg-trend" type="checkbox" data-ng-model="config.showTrend"
+                 data-testid="cfg-trend">
+          Show the completion trend chart
+        </label>
+      </div>
+      <div class="checkbox">
+        <label for="rr-cfg-groups">
+          <input id="rr-cfg-groups" type="checkbox" data-ng-model="config.showRunGroups"
+                 data-testid="cfg-groups">
+          Show the recent run-groups table
+        </label>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="modal-footer">
+    <button type="button" class="btn btn-default" data-ng-click="cancel()"
+            data-testid="cfg-cancel">Cancel</button>
+    <button type="submit" class="btn btn-primary" data-testid="cfg-save">Save</button>
+  </div>
+</form>

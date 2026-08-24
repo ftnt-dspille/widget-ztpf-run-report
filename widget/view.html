@@ -1,0 +1,327 @@
+<!-- Copyright start
+  MIT License
+  Copyright (c) 2026 Fortinet Inc
+  Copyright end -->
+<!-- VIEW template. Do NOT put data-ng-controller on the root here -- the harness
+     (and SOAR after publish) wraps the widget with its own ng-controller; a
+     second one creates a dead parallel scope. See KNOWLEDGEBASE.md widget gotchas. -->
+<!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
+     Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
+     version segment (lint `stale-version-ref` flags a mismatch). -->
+<script src="ztpRunReport-1.0.7/widgetAssets/js/ztpReport.js"></script>
+<style>
+/* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
+   and the harness auto-injects only widgetAssets .js. */
+.ztp-rr { box-sizing: border-box; width: 100%; font-family: "Helvetica Neue", Arial, sans-serif; color: inherit; }
+.ztp-rr *, .ztp-rr *:before, .ztp-rr *:after { box-sizing: border-box; }
+.ztp-rr .rr-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 0 0 10px; border-bottom: 1px solid rgba(128,128,128,.25); }
+.ztp-rr .rr-title { font-size: 15px; font-weight: 600; margin: 0; display: flex; align-items: center; gap: 10px; }
+.ztp-rr .rr-when { font-size: 11px; opacity: .6; font-weight: 400; }
+.ztp-rr .rr-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.ztp-rr .rr-btn { border: 1px solid rgba(128,128,128,.4); background: transparent; color: inherit; border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.ztp-rr .rr-btn:hover { background: rgba(128,128,128,.12); }
+.ztp-rr .rr-btn[disabled] { opacity: .45; cursor: not-allowed; }
+.ztp-rr .rr-btn.primary { border-color: #0e7490; color: #0e7490; font-weight: 600; }
+
+/* KPI strip */
+.ztp-rr .rr-kpis { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0; }
+.ztp-rr .rr-kpi { flex: 1; min-width: 108px; border: 1px solid rgba(128,128,128,.22); border-radius: 6px; padding: 10px 12px; background: rgba(128,128,128,.05); }
+.ztp-rr .rr-kpi .n { font-size: 24px; font-weight: 700; line-height: 1; }
+.ztp-rr .rr-kpi .l { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; opacity: .65; margin-top: 4px; }
+.ztp-rr .rr-kpi.alert { border-color: rgba(220,38,38,.5); background: rgba(220,38,38,.08); }
+.ztp-rr .rr-kpi.alert .n { color: #dc2626; }
+.ztp-rr .rr-kpi.good .n { color: #16a34a; }
+.ztp-rr .rr-kpi.clickable { cursor: pointer; }
+.ztp-rr .rr-kpi.clickable:hover { border-color: rgba(14,116,144,.6); }
+
+/* charts row */
+.ztp-rr .rr-charts { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+.ztp-rr .rr-card { border: 1px solid rgba(128,128,128,.22); border-radius: 6px; padding: 12px 14px; background: rgba(128,128,128,.04); }
+.ztp-rr .rr-card h4 { margin: 0 0 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .7; font-weight: 600; }
+.ztp-rr .rr-card.mix { flex: 0 0 320px; display: flex; gap: 14px; align-items: center; }
+.ztp-rr .rr-card.bars { flex: 1; min-width: 300px; }
+.ztp-rr .rr-card.trend { flex: 1; min-width: 300px; }
+.ztp-rr .rr-legend { list-style: none; margin: 0; padding: 0; font-size: 11px; }
+.ztp-rr .rr-legend li { margin: 3px 0; display: flex; align-items: center; gap: 6px; }
+.ztp-rr .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: 0 0 auto; }
+.ztp-rr .rr-legend b { margin-left: auto; padding-left: 10px; }
+.ztp-rr .donut-hole { font-size: 11px; opacity: .7; }
+.ztp-rr .donut-total { font-size: 20px; font-weight: 700; }
+
+/* per-device bars */
+.ztp-rr .bar-row { display: flex; align-items: center; gap: 8px; margin: 5px 0; font-size: 11px; }
+.ztp-rr .bar-name { flex: 0 0 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ztp-rr .bar-track { flex: 1; height: 12px; border-radius: 3px; overflow: hidden; display: flex; background: rgba(128,128,128,.18); }
+.ztp-rr .bar-seg { align-self: stretch; }
+.ztp-rr .bar-tail { flex: 0 0 62px; text-align: right; opacity: .75; }
+.ztp-rr .bar-tail .f { color: #dc2626; font-weight: 700; }
+
+/* controls */
+.ztp-rr .rr-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.ztp-rr .rr-search { padding: 5px 9px; border: 1px solid rgba(128,128,128,.4); border-radius: 4px; background: transparent; color: inherit; min-width: 220px; font-size: 12px; }
+.ztp-rr .chip { border: 1px solid rgba(128,128,128,.4); border-radius: 20px; padding: 3px 11px; font-size: 11px; cursor: pointer; background: transparent; color: inherit; display: inline-flex; align-items: center; gap: 5px; }
+.ztp-rr .chip.on { background: #0e7490; border-color: #0e7490; color: #fff; }
+.ztp-rr .chip .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.ztp-rr .rr-count { font-size: 11px; opacity: .6; margin-left: auto; }
+
+/* table */
+.ztp-rr table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ztp-rr th, .ztp-rr td { padding: 7px 9px; text-align: left; border-bottom: 1px solid rgba(128,128,128,.18); }
+.ztp-rr th { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; opacity: .65; font-weight: 600; }
+.ztp-rr tbody tr.dev-row { cursor: pointer; }
+.ztp-rr tbody tr.dev-row:hover { background: rgba(128,128,128,.08); }
+.ztp-rr tr.has-fail td:first-child { box-shadow: inset 3px 0 0 #dc2626; }
+.ztp-rr .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.ztp-rr .verdict-failed { background: rgba(220,38,38,.15); color: #dc2626; }
+.ztp-rr .verdict-running { background: rgba(7,183,246,.15); color: #0891b2; }
+.ztp-rr .verdict-pending { background: rgba(181,23,239,.13); color: #a855f7; }
+.ztp-rr .verdict-healthy { background: rgba(22,163,74,.15); color: #16a34a; }
+.ztp-rr .verdict-no-data { background: rgba(128,128,128,.15); opacity: .8; }
+.ztp-rr .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.ztp-rr .fail-detail { background: rgba(220,38,38,.05); }
+.ztp-rr .fail-detail table { font-size: 11px; }
+.ztp-rr .fail-detail th, .ztp-rr .fail-detail td { border-bottom: 1px solid rgba(128,128,128,.12); }
+
+/* states */
+.ztp-rr .rr-state { text-align: center; padding: 44px 20px; opacity: .7; font-size: 13px; }
+.ztp-rr .rr-error { background: rgba(220,38,38,.08); border: 1px solid rgba(220,38,38,.35); color: #dc2626; border-radius: 6px; padding: 10px 14px; margin: 12px 0; font-size: 12px; }
+.ztp-rr .rr-warn { background: rgba(251,146,60,.1); border: 1px solid rgba(251,146,60,.4); border-radius: 4px; padding: 7px 12px; font-size: 11px; margin-bottom: 12px; }
+.ztp-rr .rr-ok { background: rgba(22,163,74,.08); border: 1px solid rgba(22,163,74,.3); border-radius: 6px; padding: 12px 14px; font-size: 12px; color: #16a34a; margin-bottom: 14px; }
+.ztp-rr .section-title { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .7; font-weight: 600; margin: 18px 0 8px; }
+
+@media (max-width: 780px) {
+  .ztp-rr .rr-card.mix { flex-basis: 100%; }
+  .ztp-rr .bar-name { flex-basis: 70px; }
+}
+/* The on-screen widget is not what gets printed -- exportPdf() builds its own
+   document. These rules only keep an accidental browser print readable. */
+@media print {
+  .ztp-rr .rr-actions, .ztp-rr .rr-controls { display: none; }
+  .ztp-rr tr { page-break-inside: avoid; }
+}
+</style>
+
+<div class="ztp-rr" data-testid="ztp-run-report-root">
+
+  <div class="rr-head">
+    <h3 class="rr-title">
+      {{ config.title }}
+      <span class="rr-when" data-ng-if="generatedAt && !loading">
+        generated {{ generatedAt | date:'short' }}
+      </span>
+    </h3>
+    <div class="rr-actions">
+      <button class="rr-btn" data-ng-click="load()" data-ng-disabled="loading"
+              data-testid="rr-refresh">Refresh</button>
+      <button class="rr-btn" data-ng-click="exportDevicesCsv()"
+              data-ng-disabled="loading || !devices.length"
+              data-testid="rr-csv-devices">CSV: devices</button>
+      <button class="rr-btn" data-ng-click="exportFailuresCsv()"
+              data-ng-disabled="loading || !failures.length"
+              data-testid="rr-csv-failures">CSV: failures</button>
+      <button class="rr-btn" data-ng-click="exportRunGroupsCsv()"
+              data-ng-disabled="loading || !groups.length"
+              data-testid="rr-csv-groups">CSV: run groups</button>
+      <button class="rr-btn primary" data-ng-click="exportPdf()"
+              data-ng-disabled="loading || !devices.length"
+              data-testid="rr-pdf">PDF</button>
+    </div>
+  </div>
+
+  <div class="rr-state" data-ng-if="loading" data-testid="rr-loading">Loading ZTP fleet data...</div>
+
+  <div class="rr-error" data-ng-if="error" data-testid="rr-error">{{ error }}</div>
+
+  <div data-ng-if="!loading && !error" data-testid="rr-body">
+
+    <div class="rr-warn" data-ng-if="truncated" data-testid="rr-truncated">{{ truncated }}</div>
+
+    <!-- KPIs. "With failures" is clickable because it is the question the page
+         exists to answer; clicking it filters the table to those devices. -->
+    <div class="rr-kpis">
+      <div class="rr-kpi"><div class="n" data-testid="kpi-devices">{{ kpi.devices }}</div><div class="l">Devices</div></div>
+      <div class="rr-kpi clickable" data-ng-class="{alert: kpi.devicesFailed > 0}"
+           data-ng-click="toggleVerdict('failed')" data-testid="kpi-devices-failed">
+        <div class="n">{{ kpi.devicesFailed }}</div><div class="l">With failures</div>
+      </div>
+      <div class="rr-kpi"><div class="n">{{ kpi.runGroups }}</div><div class="l">Run groups</div></div>
+      <div class="rr-kpi"><div class="n">{{ kpi.steps }}</div><div class="l">Steps</div></div>
+      <div class="rr-kpi" data-ng-class="{alert: kpi.stepsFailed > 0}">
+        <div class="n" data-testid="kpi-steps-failed">{{ kpi.stepsFailed }}</div><div class="l">Failed steps</div>
+      </div>
+      <div class="rr-kpi" data-ng-class="{good: kpi.successRate >= 99}">
+        <div class="n">{{ kpi.successRate }}%</div><div class="l">Success rate</div>
+      </div>
+      <div class="rr-kpi"><div class="n">{{ kpi.avgRuntime }}</div><div class="l">Avg run time</div></div>
+    </div>
+
+    <!-- Charts -->
+    <div class="rr-charts">
+      <div class="rr-card mix" data-testid="rr-donut">
+        <svg width="180" height="180" viewBox="0 0 180 180" aria-label="Step status mix">
+          <g data-ng-repeat="a in statusDonut.arcs track by $index">
+            <path data-ng-attr-d="{{ a.d }}" data-ng-attr-fill="{{ a.color }}"
+                  data-ng-attr-fill-rule="{{ a.full ? 'evenodd' : undefined }}">
+              <title>{{ a.label }}: {{ a.value }} ({{ a.percent }}%)</title>
+            </path>
+          </g>
+          <text x="90" y="86" text-anchor="middle" class="donut-total" fill="currentColor">{{ statusDonut.total }}</text>
+          <text x="90" y="102" text-anchor="middle" class="donut-hole" fill="currentColor">steps</text>
+        </svg>
+        <div style="flex:1">
+          <h4>Step status</h4>
+          <ul class="rr-legend">
+            <li data-ng-repeat="s in statusSlices">
+              <span class="sw" data-ng-style="{background: s.color}"></span>{{ s.label }}<b>{{ s.value }}</b>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="rr-card bars" data-testid="rr-bars">
+        <h4>Per-device step outcome</h4>
+        <div class="bar-row" data-ng-repeat="b in bars">
+          <span class="bar-name" title="{{ b.name }}">{{ b.name }}</span>
+          <span class="bar-track">
+            <span class="bar-seg" data-ng-repeat="s in b.segments"
+                  data-ng-style="{width: s.pct + '%', background: s.color}"
+                  title="{{ s.key }}: {{ s.value }}"></span>
+          </span>
+          <span class="bar-tail">
+            {{ b.total }}<span data-ng-if="b.failed" class="f"> / {{ b.failed }}F</span>
+          </span>
+        </div>
+        <div data-ng-if="!bars.length" style="font-size:12px;opacity:.6">No devices match the filter.</div>
+      </div>
+
+      <div class="rr-card trend" data-ng-if="config.showTrend && trend.points.length" data-testid="rr-trend">
+        <h4>Run-group completion (most recent {{ trend.points.length }})</h4>
+        <svg data-ng-attr-width="{{ trend.width }}" data-ng-attr-height="{{ trend.height }}"
+             data-ng-attr-viewBox="0 0 {{ trend.width }} {{ trend.height }}"
+             preserveAspectRatio="none" style="width:100%;height:90px">
+          <path data-ng-attr-d="{{ trend.area }}" fill="rgba(14,116,144,.15)"></path>
+          <polyline data-ng-attr-points="{{ trend.line }}" fill="none" stroke="#0e7490" stroke-width="2"></polyline>
+          <circle data-ng-repeat="p in trend.points" data-ng-attr-cx="{{ p.x }}" data-ng-attr-cy="{{ p.y }}"
+                  r="2.5" data-ng-attr-fill="{{ p.failed ? '#dc2626' : '#0e7490' }}">
+            <title>{{ p.name }}: {{ p.percent }}% complete{{ p.failed ? ', ' + p.failed + ' failed' : '' }}</title>
+          </circle>
+        </svg>
+      </div>
+    </div>
+
+    <!-- Devices with anything failed: called out above the full table, because
+         scanning for red in a fleet listing is exactly what this replaces. -->
+    <div data-ng-if="kpi.devicesFailed" data-testid="rr-failed-callout">
+      <div class="section-title">Devices with failures</div>
+      <table>
+        <thead><tr><th>Device</th><th>Run group</th><th>Failed step</th><th>Message</th><th>When</th></tr></thead>
+        <tbody>
+          <tr data-ng-repeat="f in failures" class="has-fail">
+            <td><b>{{ f.device }}</b></td>
+            <td class="mono">{{ f.group }}</td>
+            <td>#{{ f.stepNumber }} {{ f.name }}</td>
+            <td>{{ f.message || '--' }}</td>
+            <td class="mono">{{ stamp(f.when) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="rr-ok" data-ng-if="!kpi.devicesFailed" data-testid="rr-no-failures">
+      No failed steps in scope. Every device's steps reached a non-failed state.
+    </div>
+
+    <!-- Controls + device table -->
+    <div class="section-title">All devices</div>
+    <div class="rr-controls">
+      <input class="rr-search" type="text" placeholder="Search devices, IPs, steps, messages..."
+             data-ng-model="filter.q" data-testid="rr-search">
+      <!-- VERDICTS is a scope constant, NOT an inline array literal. An inline literal
+           here builds a NEW array on every digest, ng-repeat sees a changed
+           collection every time, and the digest never settles ($rootScope:infdig
+           -- which presents as a frozen tab, not an error). -->
+      <button class="chip" data-ng-repeat="v in VERDICTS"
+              data-ng-class="{on: verdictActive(v)}" data-ng-click="toggleVerdict(v)"
+              data-testid="rr-chip-{{v}}">{{ v }}</button>
+      <button class="rr-btn" data-ng-if="anyFilter()" data-ng-click="clearFilters()"
+              data-testid="rr-clear">Clear</button>
+      <button class="rr-btn" data-ng-click="expandAll()" data-testid="rr-expand-all">Expand all</button>
+      <span class="rr-count">{{ devices.length }} of {{ allDevices.length }} devices</span>
+    </div>
+
+    <table data-testid="rr-device-table">
+      <thead>
+        <tr>
+          <th>Device</th><th>Mgmt IP</th><th>Platform</th><th>Firmware</th>
+          <th>Latest run group</th><th>State</th><th>Steps</th><th>Failed</th>
+          <th>Rate</th><th>Time</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr data-ng-repeat-start="d in devices" class="dev-row"
+            data-ng-class="{'has-fail': d.failed > 0}" data-ng-click="toggleExpand(d.name)">
+          <td><b>{{ d.name }}</b></td>
+          <td class="mono">{{ d.managementIP || '--' }}</td>
+          <td>{{ d.platform || '--' }}</td>
+          <td class="mono">{{ d.firmware || '--' }}</td>
+          <td class="mono">{{ d.shownGroup || '--' }}</td>
+          <td><span class="pill" data-ng-class="verdictClass(d.verdict)">{{ d.verdict }}</span></td>
+          <td>{{ d.total }}</td>
+          <td><b data-ng-if="d.failed" style="color:#dc2626">{{ d.failed }}</b>
+              <span data-ng-if="!d.failed">0</span></td>
+          <td>{{ d.successRate }}%</td>
+          <td>{{ human(d.seconds) }}</td>
+        </tr>
+        <tr data-ng-repeat-end data-ng-if="expanded[d.name]" class="fail-detail">
+          <td colspan="10">
+            <div data-ng-if="d.failures.length">
+              <table>
+                <thead><tr><th>Step</th><th>Name</th><th>Trigger</th><th>Message</th><th>When</th></tr></thead>
+                <tbody>
+                  <tr data-ng-repeat="f in d.failures">
+                    <td>#{{ f.stepNumber }}</td><td>{{ f.name }}</td><td>{{ f.triggerKey }}</td>
+                    <td>{{ f.message || '--' }}</td><td class="mono">{{ stamp(f.when) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div data-ng-if="!d.failures.length" style="font-size:11px;opacity:.7">
+              No failures. {{ d.complete }} complete, {{ d.pending }} pending,
+              {{ d.running_ }} running across {{ d.groupCount }} run group(s).
+              Manager: {{ d.manager || '--' }} &middot; ADOM: {{ d.adom || '--' }} &middot;
+              connection {{ d.connectionStatus || '--' }} &middot; config {{ d.configStatus || '--' }}
+            </div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="rr-state" data-ng-if="!devices.length" data-testid="rr-empty">
+      No devices match the current filter.
+    </div>
+
+    <!-- Run groups -->
+    <div data-ng-if="config.showRunGroups && groups.length">
+      <div class="section-title">Recent run groups</div>
+      <table data-testid="rr-group-table">
+        <thead>
+          <tr><th>Run group</th><th>Created</th><th>Devices</th><th>Steps</th>
+              <th>Complete</th><th>Failed</th><th>Runtime</th><th>State</th></tr>
+        </thead>
+        <tbody>
+          <tr data-ng-repeat="g in groups" data-ng-class="{'has-fail': g.failed > 0}">
+            <td class="mono">{{ g.name }}</td>
+            <td class="mono">{{ stamp(g.createDate) }}</td>
+            <td>{{ g.totalDevices }}</td>
+            <td>{{ g.totalSteps }}</td>
+            <td>{{ g.percent }}%</td>
+            <td><b data-ng-if="g.failed" style="color:#dc2626">{{ g.failed }}</b>
+                <span data-ng-if="!g.failed">0</span></td>
+            <td>{{ g.runtime || '--' }}</td>
+            <td><span class="pill" data-ng-class="g.running ? 'verdict-running' : 'verdict-healthy'">
+              {{ g.running ? 'running' : 'done' }}</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+  </div>
+</div>

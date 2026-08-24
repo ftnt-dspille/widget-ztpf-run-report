@@ -1,0 +1,271 @@
+"use strict";
+// Unit test for the view controller: boots a bare `cybersponse` module, loads
+// the controller IIFE (which self-registers), then $controller-instantiates it
+// with mocked injectables and a mocked $httpBackend.
+//
+//   make test-unit WIDGET=ztpRunReport        # from the dev-kit root
+//   WIDGET=ztpRunReport npm test              # in a standalone clone
+
+global.jasmine = global.jasmine || {};
+
+require("angular");
+require("angular-mocks");
+
+// The controller reads the pure module off `window`, exactly as the <script>
+// tag in view.html provides it in the browser.
+window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
+
+angular.module("cybersponse", []); // eslint-disable-line no-undef
+require("../widget/view.controller.js");
+
+const CTRL_NAME = "ztpRunReport107DevCtrl";
+const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
+const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
+
+const qs = (v) => ({ itemValue: v });
+
+const DEVICES = [
+  { name: "FG1", uuid: "d1", managementIP: "198.51.100.1", platform: "FortiGate-VM64",
+    firmware: "7.6.7", connectionStatus: "up", ztpfRunning: false,
+    ztpfArtifacts: { ztfGroup: "rg-2" } },
+  { name: "FG2", uuid: "d2", managementIP: "198.51.100.2", ztpfRunning: false,
+    ztpfArtifacts: { ztfGroup: "rg-2" } }
+];
+const STEPS = [
+  { stepNumber: 1, name: "Provision", queueStatus: qs("Complete"), createDate: 900,
+    stepStartTimestamp: 10, stepStopTimestamp: 20,
+    ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "rg-2" } },
+  { stepNumber: 2, name: "Get Port Details", queueStatus: qs("Fail"), createDate: 900,
+    outputStatusMessage: "No Output Status Template",
+    ztpfDevices: { name: "FG2" }, ztpfRunGroups: { name: "rg-2" } }
+];
+const GROUPS = [
+  { name: "rg-2", uuid: "g2", totalDevices: 2, totalSteps: 2, totalStepsComplete: 1,
+    totalStepsCompletePercent: 50, totalRunningTimeSeconds: 60,
+    totalRunningTime: "1m", ztpfRunning: false, createDate: 900 }
+];
+
+function hydra(members, total) {
+  return { "hydra:member": members, "hydra:totalItems": total == null ? members.length : total };
+}
+
+function boot(config, opts) {
+  opts = opts || {};
+  let $scope, $httpBackend, $timeout;
+  ngModule("cybersponse", ($provide) => {
+    $provide.value("config", config || {});
+  });
+  ngInject((_$rootScope_, _$controller_, _$httpBackend_, _$timeout_) => {
+    $httpBackend = _$httpBackend_;
+    $timeout = _$timeout_;
+    // The widget reads through POST /api/query/<module> with a field
+    // projection -- an unprojected GET is 14 MB on a real fleet and freezes
+    // the tab.
+    const reply = (mod, body) =>
+      $httpBackend.whenPOST(new RegExp("/api/query/" + mod + "\\b")).respond(
+        function (method, url, data) {
+          if (opts.urls) opts.urls.push(url);
+          if (opts.bodies) opts.bodies.push(JSON.parse(data));
+          return [opts.status || 200, body];
+        });
+    reply("ztpf_device_automation_steps", opts.steps || hydra(STEPS, opts.stepTotal));
+    reply("ztpf_run_groups", opts.groups || hydra(GROUPS));
+    reply("ztpf_devices", opts.devices || hydra(DEVICES));
+    $scope = _$rootScope_.$new();
+    _$controller_(CTRL_NAME, { $scope, config: config || {} });
+    $httpBackend.flush();
+  });
+  return { $scope, $httpBackend, $timeout };
+}
+
+describe("ztpRunReport view controller", () => {
+  test("loads the three modules and builds the view model", () => {
+    const { $scope } = boot({});
+    expect($scope.loading).toBe(false);
+    expect($scope.error).toBeNull();
+    expect($scope.devices).toHaveLength(2);
+    expect($scope.groups).toHaveLength(1);
+    expect($scope.kpi.devicesFailed).toBe(1);
+    expect($scope.kpi.stepsFailed).toBe(1);
+  });
+
+  test("asks for an explicit page size on every fetch", () => {
+    // The platform serves 30 by default. ztpAutomationGraph shipped this bug:
+    // a short page drew a graph that looked complete.
+    const urls = [];
+    boot({}, { urls });
+    expect(urls).toHaveLength(3);
+    urls.forEach((u) => expect(u).toMatch(/\$limit=\d+/));
+  });
+
+  test("every fetch carries a field projection", () => {
+    // Not cosmetic: the unprojected step collection is 14 MB on a lab fleet and
+    // froze the browser tab. Losing the projection would look like the widget
+    // simply hanging.
+    const bodies = [];
+    boot({}, { bodies });
+    expect(bodies).toHaveLength(3);
+    bodies.forEach((b) => {
+      expect(Array.isArray(b.__selectFields)).toBe(true);
+      expect(b.__selectFields.length).toBeGreaterThan(3);
+    });
+    const stepFields = bodies.find((b) => b.__selectFields.indexOf("stepNumber") !== -1);
+    expect(stepFields).toBeDefined();
+    // The two relations the report joins on cannot be narrowed -- asking for
+    // "ztpfDevices.name" drops the relation entirely -- so they must be asked
+    // for whole or the join silently returns nothing.
+    expect(stepFields.__selectFields).toContain("ztpfDevices");
+    expect(stepFields.__selectFields).toContain("ztpfRunGroups");
+  });
+
+  test("says so out loud when the box has more records than it returned", () => {
+    const { $scope } = boot({}, { stepTotal: 5000 });
+    expect($scope.truncated).toMatch(/Partial data/);
+    expect($scope.truncated).toMatch(/ztpf_device_automation_steps/);
+  });
+
+  test("stays quiet when the fetch was complete", () => {
+    expect(boot({}).$scope.truncated).toBe("");
+  });
+
+  test("an HTTP failure surfaces as an error, not an empty dashboard", () => {
+    const { $scope } = boot({}, { status: 503 });
+    expect($scope.error).toMatch(/HTTP 503/);
+    expect($scope.loading).toBe(false);
+  });
+
+  test("the charts describe the same step set the table counted", () => {
+    // If the donut counted the raw fetch while the rows counted the latest run
+    // group, the chart would silently disagree with the table under it.
+    const { $scope } = boot({});
+    const rowTotal = $scope.allDevices.reduce((a, r) => a + r.total, 0);
+    expect($scope.statusDonut.total).toBe(rowTotal);
+  });
+
+  test("filtering narrows the table and the bars together", () => {
+    const { $scope } = boot({});
+    $scope.toggleVerdict("failed");
+    expect($scope.devices.map((d) => d.name)).toEqual(["FG2"]);
+    expect($scope.bars).toHaveLength(1);
+    $scope.clearFilters();
+    expect($scope.devices).toHaveLength(2);
+  });
+
+  test("the search model is an object property, not a bare primitive", () => {
+    // The box sits inside an ng-if -> child scope. ng-model on a bare
+    // `$scope.search` writes to the CHILD and the controller never sees it.
+    const { $scope } = boot({});
+    expect(typeof $scope.filter).toBe("object");
+    expect($scope.search).toBeUndefined();
+  });
+
+  test("search composes with the chips", () => {
+    const { $scope } = boot({});
+    $scope.filter.q = "FG1";
+    $scope.applyFilter();
+    expect($scope.devices.map((d) => d.name)).toEqual(["FG1"]);
+  });
+
+  describe("CSV export", () => {
+    test("downloads the FILTERED device set, not everything", () => {
+      // The button sits under the filter controls; exporting the unfiltered set
+      // would quietly contradict what the user is looking at.
+      const { $scope } = boot({});
+      const seen = [];
+      $scope._download = null;
+      let captured = null;
+      const realCreate = window.URL.createObjectURL;
+      window.URL.createObjectURL = () => "blob:x";
+      window.URL.revokeObjectURL = () => {};
+      const realAppend = document.body.appendChild.bind(document.body);
+      document.body.appendChild = (el) => {
+        if (el.tagName === "A") { captured = el; el.click = () => seen.push(el.download); }
+        return realAppend(el);
+      };
+      $scope.toggleVerdict("failed");
+      $scope.exportDevicesCsv();
+      expect(seen[0]).toMatch(/^ztp-devices-\d{8}-\d{4}\.csv$/);
+      document.body.appendChild = realAppend;
+      window.URL.createObjectURL = realCreate;
+      expect(captured).not.toBeNull();
+    });
+  });
+
+  describe("PDF export", () => {
+    test("a blocked pop-up reports itself instead of dying silently", () => {
+      // The socreport widget shipped a PDF button wired to an undefined method:
+      // clicking it did nothing, with no error. Never again.
+      const { $scope, $timeout } = boot({});
+      const real = window.open;
+      window.open = () => null;
+      $scope.exportPdf();
+      window.open = real;
+      expect($scope.error).toMatch(/blocked/i);
+    });
+
+    test("the happy path writes the document and raises the print dialog", () => {
+      const { $scope, $timeout } = boot({});
+      const printed = [];
+      const written = [];
+      const real = window.open;
+      window.open = () => ({
+        document: { write: (h) => written.push(h), close: () => {} },
+        focus: () => {},
+        print: () => printed.push(1)
+      });
+      $scope.exportPdf();
+      expect(written).toHaveLength(1);
+      expect(printed).toHaveLength(0);   // deferred so the tables can lay out
+      $timeout.flush();
+      expect(printed).toHaveLength(1);
+      window.open = real;
+      expect($scope.error).toBeNull();
+    });
+
+    test("the printable document carries the failures, the KPIs and the devices", () => {
+      const { $scope } = boot({});
+      const html = $scope._printableHtml();
+      expect(html).toMatch(/^<!DOCTYPE html>/);
+      expect(html).toContain("Get Port Details");
+      expect(html).toContain("No Output Status Template");
+      expect(html).toContain("FG1");
+      expect(html).toContain("Failed steps");
+      expect(html).toContain("rg-2");
+      // Charts must be inline SVG: the print window is a fresh document with no
+      // access to this page's scripts, and FortiSOAR's CSP blocks CDN loads.
+      expect(html).toContain("<svg");
+      expect(html).not.toMatch(/<script/i);
+    });
+
+    test("a clean fleet prints a 'no failures' panel rather than an empty table", () => {
+      const clean = [Object.assign({}, STEPS[0]),
+                     Object.assign({}, STEPS[1], { queueStatus: qs("Complete") })];
+      const { $scope } = boot({}, { steps: hydra(clean) });
+      expect($scope._printableHtml()).toContain("No failures");
+    });
+
+    test("record text is escaped, not injected, into the report document", () => {
+      const nasty = [Object.assign({}, STEPS[1], {
+        outputStatusMessage: "<img src=x onerror=alert(1)>"
+      })];
+      const { $scope } = boot({}, { steps: hydra(nasty) });
+      const html = $scope._printableHtml();
+      expect(html).toContain("&lt;img src=x");
+      expect(html).not.toContain("<img src=x");
+    });
+  });
+
+  test("no auto-refresh timer unless one is configured", () => {
+    const spy = jest.spyOn(window, "setInterval");
+    boot({});
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  test("a cold mount with no config still renders", () => {
+    // A drawer cold-mount can pass nothing at all.
+    const { $scope } = boot(null);
+    expect($scope.config.title).toBe("ZTP Run Report");
+    expect($scope.devices).toHaveLength(2);
+  });
+});

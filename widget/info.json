@@ -1,0 +1,29 @@
+{
+  "name": "ztpRunReport",
+  "title": "ZTP Run Report",
+  "subTitle": "Fleet dashboard over ZTPf2 devices, run groups and automation steps, with CSV and print-to-PDF export.",
+  "version": "1.0.7",
+  "published_date": 1748908800,
+  "releaseNotes": "Initial scaffold.",
+  "development": true,
+  "metadata": {
+    "description": "Fleet-level report over the ZTPf2 modules. Rolls ztpf_devices, ztpf_device_automation_steps and ztpf_run_groups into per-device outcome rows, a step-status donut, per-device outcome bars and a run-group completion trend. Calls out every device with a failed step, with the step name and the platform's own status message. Exports the current (filtered) view as CSV -- devices, failures or run groups -- and renders a print-ready report document for Save as PDF.",
+    "publisher": "Dylan Spille",
+    "certified": "No",
+    "compatibility": [
+      "7.6.0"
+    ],
+    "snapshots": [],
+    "category": [
+      "Utilities"
+    ],
+    "pages": [
+      "Dashboard",
+      "Reports",
+      "View Panel"
+    ],
+    "standalone": false,
+    "windowClass": "Full Width",
+    "size": "lg"
+  }
+}
