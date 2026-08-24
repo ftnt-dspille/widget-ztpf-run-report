@@ -378,3 +378,136 @@ describe("running-group runtime sentinel", () => {
     expect(csv).not.toContain("-1");
   });
 });
+
+// ---------------------------------------------------------------------------
+// The report's unit of success is the DEVICE, not the step. These pin the
+// difference, because the two numbers disagree exactly when it matters most.
+// ---------------------------------------------------------------------------
+describe("device-centric outcome", () => {
+  // Three devices, ten steps each. Two devices failed their LAST step; the
+  // other 28 steps completed. Step-level that reads 93% healthy. Device-level
+  // it is 33%, and the fleet has onboarded one box out of three.
+  function fleet() {
+    const devs = ["A", "B", "C"].map((n) => ({ name: n, uuid: "d" + n }));
+    const steps = [];
+    devs.forEach((d, di) => {
+      for (let i = 1; i <= 10; i++) {
+        const fails = di < 2 && i === 10;
+        steps.push(step({
+          ztpfDevices: { name: d.name }, ztpfRunGroups: { name: "rg-1" },
+          createDate: 500, stepNumber: i,
+          queueStatus: qs(fails ? "Fail" : "Complete"),
+          name: fails ? "Upgrade Firmware" : "Step " + i
+        }));
+      }
+    });
+    return { devs, steps };
+  }
+
+  test("step rate and device rate disagree, and the device rate is the headline", () => {
+    const { devs, steps } = fleet();
+    const rows = R.deviceRows(devs, steps);
+    const scoped = [];
+    rows.forEach((r) => {
+      for (const k in r.counts) {
+        for (let i = 0; i < r.counts[k]; i++) scoped.push({ queueStatus: k });
+      }
+    });
+    const k = R.kpis(rows, [], scoped);
+    expect(k.successRate).toBeGreaterThan(90);   // 28/30 steps complete
+    expect(k.deviceSuccessRate).toBe(33.3);      // 1/3 devices onboarded
+    expect(k.devicesFailed).toBe(2);
+    expect(k.devicesHealthy).toBe(1);
+  });
+
+  test("verdictTally counts devices and uses the one-meaning palette", () => {
+    const { devs, steps } = fleet();
+    const slices = R.verdictTally(R.deviceRows(devs, steps));
+    expect(slices.reduce((a, s) => a + s.value, 0)).toBe(3);
+    const failed = slices.find((s) => s.key === "failed");
+    expect(failed.value).toBe(2);
+    expect(failed.color).toBe("#f2555a");
+    // Queued must NOT be the picklist's magenta -- it is a neutral wait state.
+    expect(R.verdictColor("pending")).toBe("#5b6673");
+    expect(R.verdictColor("pending")).not.toBe(R.STATUS.Queued.color);
+  });
+
+  test("deviceBars segments use the verdict palette, not the raw picklist", () => {
+    const { devs, steps } = fleet();
+    const bars = R.deviceBars(R.deviceRows(devs, steps));
+    const seg = bars[0].segments.find((s) => s.key === "failed");
+    expect(seg.color).toBe("#f2555a");
+    expect(seg.color).not.toBe(R.STATUS.Fail.color); // was pure #ff0000
+  });
+});
+
+describe("headline", () => {
+  test("a failure outranks everything and names the device and step", () => {
+    const rows = R.deviceRows(DEVICES, [
+      step({ ztpfDevices: { name: "FG2" }, createDate: 900, stepNumber: 5,
+             queueStatus: qs("Fail"), name: "Get Port Details" }),
+      step({ createDate: 900 })
+    ]);
+    const h = R.headline(rows);
+    expect(h.level).toBe("failed");
+    expect(h.text).toContain("1 of 2");
+    expect(h.detail).toContain("FG2");
+    expect(h.detail).toContain("step 5");
+    expect(h.focus.name).toBe("FG2");
+  });
+
+  test("in-progress reads as progress, not as a problem", () => {
+    const rows = R.deviceRows(DEVICES, [
+      step({ createDate: 900, queueStatus: qs("Running") }),
+      step({ ztpfDevices: { name: "FG2" }, createDate: 900 })
+    ]);
+    const h = R.headline(rows);
+    expect(h.level).toBe("running");
+    expect(h.focus.name).toBe("FG1");
+  });
+
+  test("a clean fleet says so, with no focus device to open", () => {
+    const h = R.headline(R.deviceRows(DEVICES, [
+      step({ createDate: 900 }),
+      step({ ztpfDevices: { name: "FG2" }, createDate: 900 })
+    ]));
+    expect(h.level).toBe("healthy");
+    expect(h.focus).toBe(null);
+  });
+
+  test("an empty fleet does not crash or claim success", () => {
+    const h = R.headline([]);
+    expect(h.level).toBe("none");
+    expect(h.focus).toBe(null);
+  });
+});
+
+describe("ribbon", () => {
+  test("short runs render one cell per step, in step order", () => {
+    const rows = R.deviceRows([{ name: "FG1", uuid: "d1" }], [
+      step({ createDate: 900, stepNumber: 2, queueStatus: qs("Fail") }),
+      step({ createDate: 900, stepNumber: 1 }),
+      step({ createDate: 900, stepNumber: 3, queueStatus: qs("Running") })
+    ]);
+    expect(rows[0].ribbon).toEqual([
+      R.verdictColor("healthy"), R.verdictColor("failed"), R.verdictColor("running")
+    ]);
+  });
+
+  test("a long run is bucketed to a fixed width and a lone failure survives it", () => {
+    const steps = [];
+    for (let i = 1; i <= 200; i++) {
+      steps.push(step({ createDate: 900, stepNumber: i,
+                        queueStatus: qs(i === 137 ? "Fail" : "Complete") }));
+    }
+    const ribbon = R.deviceRows([{ name: "FG1", uuid: "d1" }], steps)[0].ribbon;
+    expect(ribbon.length).toBe(24);
+    // Bucketing must take the WORST status, never an average -- otherwise one
+    // failure inside a long successful run disappears from the card.
+    expect(ribbon).toContain(R.verdictColor("failed"));
+  });
+
+  test("a device with no steps has an empty ribbon rather than undefined", () => {
+    expect(R.deviceRows([{ name: "FG9", uuid: "d9" }], [])[0].ribbon).toEqual([]);
+  });
+});

@@ -34,9 +34,26 @@
       stepPage: 1000,           // step records to pull
       groupPage: 500,
       refreshSecs: 0,           // 0 = manual only
+      layout: "answer",         // answer | console | grid -- see LAYOUTS
       showTrend: true,
       showRunGroups: true
     }, config || {});
+
+    // Three ways to read the same fleet, not three widgets. The dashboard pins
+    // one via config; the analyst can flip live without opening settings,
+    // because which view answers your question depends on the question.
+    $scope.LAYOUTS = [
+      { id: "answer",  label: "Answer",  hint: "Lead with what needs attention" },
+      { id: "console", label: "Console", hint: "Fleet rail + per-device detail" },
+      { id: "grid",    label: "Grid",    hint: "One card per device" }
+    ];
+    $scope.layout = ["answer", "console", "grid"].indexOf($scope.config.layout) >= 0
+      ? $scope.config.layout : "answer";
+    $scope.setLayout = function (id) {
+      $scope.layout = id;
+      if (id === "console" && !$scope.selected) selectDefault();
+    };
+    $scope.isLayout = function (id) { return $scope.layout === id; };
 
     $scope.loading = true;
     $scope.error = null;
@@ -130,8 +147,16 @@
         }
       });
       $scope.kpi = R.kpis(devRows, groupRows, scoped);
+      // The donut counts DEVICES, not steps. A step-status mix answers "how
+      // busy is the fleet"; the question this report exists for is "how many
+      // devices are actually onboarded", and those two disagree badly whenever
+      // one failure is spread thin across a lot of completed work.
+      $scope.verdictSlices = R.verdictTally(devRows);
+      $scope.verdictDonut = R.donut($scope.verdictSlices, { cx: 90, cy: 90, r: 78, inner: 52 });
+      // Step mix is kept for the drill-down panel, not the headline.
       $scope.statusSlices = R.statusTally(scoped);
-      $scope.statusDonut = R.donut($scope.statusSlices, { cx: 90, cy: 90, r: 78, inner: 48 });
+      $scope.statusDonut = R.donut($scope.statusSlices, { cx: 60, cy: 60, r: 52, inner: 34 });
+      $scope.headline = R.headline(devRows);
       $scope.trend = R.completionTrend(groupRows, { take: 24 });
 
       $scope.failures = devRows.reduce(function (a, r) { return a.concat(r.failures); }, [])
@@ -142,13 +167,46 @@
         : "";
       $scope.generatedAt = new Date();
       applyFilter();
+      selectDefault();
     }
 
     function applyFilter() {
       $scope.devices = R.filterDevices($scope.allDevices || [], $scope.filter.q, $scope.verdictFilter);
       $scope.bars = R.deviceBars($scope.devices);
+      if ($scope.selectedName) resolveSelected();
     }
     $scope.applyFilter = applyFilter;
+
+    // ---- selection (console layout) ---------------------------------------
+    // Selecting by NAME, not by object reference: every rebuild produces new row
+    // objects, and a reference-held selection would silently go stale on the
+    // first auto-refresh -- the detail pane would keep rendering a device row
+    // that no longer exists in the list beside it.
+    $scope.selectedName = null;
+    $scope.selected = null;
+    function resolveSelected() {
+      var rows = $scope.allDevices || [];
+      $scope.selected = null;
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].name === $scope.selectedName) { $scope.selected = rows[i]; break; }
+      }
+    }
+    function selectDefault() {
+      var rows = $scope.devices && $scope.devices.length ? $scope.devices : ($scope.allDevices || []);
+      if (!rows.length) { $scope.selectedName = null; $scope.selected = null; return; }
+      resolveSelected();
+      if ($scope.selected) return;
+      // Default to whatever the headline is about -- the device that needs
+      // attention -- falling back to the first row.
+      var focus = $scope.headline && $scope.headline.focus;
+      $scope.selectedName = (focus && focus.name) || rows[0].name;
+      resolveSelected();
+    }
+    $scope.selectDevice = function (d) {
+      $scope.selectedName = d && d.name;
+      resolveSelected();
+    };
+    $scope.isSelected = function (d) { return !!d && d.name === $scope.selectedName; };
     // Re-filter from a $watch rather than the input's ng-change: ng-change fires
     // only on a real user edit, and the watch also covers the value being set
     // any other way.
@@ -194,6 +252,8 @@
     };
 
     $scope.verdictClass = function (v) { return "verdict-" + (v || "no-data"); };
+    $scope.verdictLabel = function (v) { return R.verdictLabel(v); };
+    $scope.verdictColor = function (v) { return R.verdictColor(v); };
     $scope.human = function (s) { return R.humanSeconds(s); };
     $scope.stamp = function (secs) {
       return secs ? new Date(secs * 1000).toLocaleString() : "--";

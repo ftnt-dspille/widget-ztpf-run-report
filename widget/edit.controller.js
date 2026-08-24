@@ -19,6 +19,7 @@
     var defaults = {
       title: "ZTP Run Report",
       scope: "latest",
+      layout: "answer",
       runGroupLimit: 25,
       stepPage: 1000,
       groupPage: 500,
@@ -27,6 +28,14 @@
       showRunGroups: true
     };
     $scope.config = angular.extend({}, defaults, config || {}, $scope.config || {});
+    // Which reading the dashboard OPENS with. All three stay reachable from the
+    // widget's own switcher -- this only picks the default.
+    $scope.LAYOUT_IDS = ["answer", "console", "grid"];
+    $scope.layoutOptions = [
+      { v: "answer",  label: "Answer -- lead with what needs attention" },
+      { v: "console", label: "Console -- fleet list beside per-device detail" },
+      { v: "grid",    label: "Grid -- one card per device" }
+    ];
     $scope.scopeOptions = [
       { v: "latest", label: "Latest run group per device (recommended)" },
       { v: "all", label: "Every run in the fetched history" }
@@ -63,6 +72,7 @@
         $scope.config[k] = Number($scope.config[k]) || defaults[k];
       });
       if (["latest", "all"].indexOf($scope.config.scope) === -1) $scope.config.scope = "latest";
+      if ($scope.LAYOUT_IDS.indexOf($scope.config.layout) === -1) $scope.config.layout = "answer";
       return closeModal($scope.config, false);
     };
     $scope.cancel = function () {

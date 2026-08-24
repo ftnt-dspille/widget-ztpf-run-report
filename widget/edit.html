@@ -26,6 +26,18 @@
     </div>
 
     <div class="form-group">
+      <label for="rr-cfg-layout" class="control-label">Default view</label>
+      <select id="rr-cfg-layout" name="layout" class="form-control"
+              data-ng-model="config.layout"
+              data-ng-options="o.v as o.label for o in layoutOptions"
+              data-testid="cfg-layout"></select>
+      <small class="help-block">
+        Which reading the widget opens with. All three stay one click apart in
+        the widget header, so this only sets the starting point.
+      </small>
+    </div>
+
+    <div class="form-group">
       <label for="rr-cfg-scope" class="control-label">Which steps count per device</label>
       <select id="rr-cfg-scope" name="scope" class="form-control"
               data-ng-model="config.scope"

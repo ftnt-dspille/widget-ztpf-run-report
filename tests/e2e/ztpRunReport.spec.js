@@ -64,14 +64,19 @@ test.describe('ztpRunReport', () => {
     // One device failed in the CURRENT run. The device whose failure is in the
     // PREVIOUS run must not be counted under the default scope.
     await expect(page.getByTestId('kpi-devices-failed')).toContainText('1');
-    await expect(page.getByTestId('kpi-steps-failed')).toHaveText('1');
+    // The report's unit of success is the DEVICE. The step-level rate is still
+    // computed (the drill-down and the CSV use it) but it is deliberately not
+    // on the headline strip: a fleet can complete most of its steps and still
+    // have onboarded nothing.
+    await expect(page.getByTestId('kpi-device-rate')).toContainText('%');
+    await expect(page.getByTestId('rr-headline-text')).toContainText('1 of 4');
     await expect(page.getByTestId('rr-truncated')).toHaveCount(0);
   });
 
   test('scope=all brings the previous run back into the totals', async ({ page }) => {
     await mount(page, { scope: 'all' });
     await expect(page.getByTestId('kpi-devices-failed')).toContainText('2');
-    await expect(page.getByTestId('kpi-steps-failed')).toHaveText('2');
+    await expect(page.getByTestId('rr-headline-text')).toContainText('2 of 4');
   });
 
   test('the failures callout names the step and the platform message', async ({ page }) => {
@@ -192,5 +197,71 @@ test.describe('ztpRunReport', () => {
     expect(await popup.locator('svg path').count()).toBeGreaterThan(0);
     expect(await popup.locator('script').count()).toBe(0);
     await popup.close();
+  });
+
+  // -------------------------------------------------------------------------
+  // Three layouts. These render each one in a real browser, because the whole
+  // point of the feature is that the OTHER two are reachable -- a switcher
+  // that flips a scope flag while only one body is ever wired up would pass
+  // every unit test and show an empty widget.
+  // -------------------------------------------------------------------------
+  test('the switcher moves between all three layouts', async ({ page }) => {
+    await mount(page);
+    await expect(page.getByTestId('rr-layout-body-answer')).toBeVisible();
+    await expect(page.getByTestId('rr-device-table')).toBeVisible();
+
+    await page.getByTestId('rr-layout-console').click();
+    await expect(page.getByTestId('rr-layout-body-console')).toBeVisible();
+    await expect(page.getByTestId('rr-layout-body-answer')).toHaveCount(0);
+
+    await page.getByTestId('rr-layout-grid').click();
+    await expect(page.getByTestId('rr-layout-body-grid')).toBeVisible();
+    await expect(page.getByTestId('rr-layout-body-console')).toHaveCount(0);
+
+    await page.getByTestId('rr-layout-answer').click();
+    await expect(page.getByTestId('rr-layout-body-answer')).toBeVisible();
+  });
+
+  test('console shows one rail row per device and a detail pane for the selected one', async ({ page }) => {
+    await mount(page);
+    await page.getByTestId('rr-layout-console').click();
+    await expect(page.getByTestId('rr-rail-row')).toHaveCount(4);
+    // The default selection is the device that needs attention, not row one.
+    const detail = page.getByTestId('rr-detail');
+    await expect(detail).toBeVisible();
+    await expect(detail).toContainText('fgt-branch-02');
+    await expect(page.getByTestId('rr-detail-timeline')).toContainText('Get Port Details');
+
+    // Selecting another device re-points the pane.
+    await page.getByTestId('rr-rail-row').nth(1).click();
+    await expect(page.getByTestId('rr-detail')).toBeVisible();
+  });
+
+  test('grid draws one card per device, each with a step ribbon', async ({ page }) => {
+    await mount(page);
+    await page.getByTestId('rr-layout-grid').click();
+    const cards = page.getByTestId('rr-dev-card');
+    await expect(cards).toHaveCount(4);
+    // The ribbon is the run's shape -- a card with no cells is a dead card.
+    expect(await cards.first().locator('.c-ribbon i').count()).toBeGreaterThan(0);
+    await expect(cards.first()).toContainText('fgt-branch-02');
+  });
+
+  test('the shared filter reaches every layout, not just the table', async ({ page }) => {
+    await mount(page);
+    await page.getByTestId('rr-search').fill('fgt-branch-02');
+    await page.getByTestId('rr-layout-grid').click();
+    await expect(page.getByTestId('rr-dev-card')).toHaveCount(1);
+    await page.getByTestId('rr-layout-console').click();
+    await expect(page.getByTestId('rr-rail-row')).toHaveCount(1);
+  });
+
+  test('the headline states the verdict and jumps to the failing device', async ({ page }) => {
+    await mount(page);
+    await expect(page.getByTestId('rr-headline')).toBeVisible();
+    await expect(page.getByTestId('rr-headline-text')).toContainText('failed to onboard');
+    await page.getByTestId('rr-headline-cta').click();
+    await expect(page.getByTestId('rr-layout-body-console')).toBeVisible();
+    await expect(page.getByTestId('rr-detail')).toContainText('fgt-branch-02');
   });
 });

@@ -115,7 +115,7 @@
         running: !!d.ztpfRunning,
         latestGroup: (d.ztpfArtifacts && d.ztpfArtifacts.ztfGroup) || "",
         counts: {}, total: 0, complete: 0, failed: 0, pending: 0, running_: 0,
-        seconds: 0, failures: [], groups: {}, verdict: "no-data"
+        seconds: 0, failures: [], steps: [], groups: {}, verdict: "no-data"
       };
     });
 
@@ -141,7 +141,7 @@
           adom: "", manager: "", connectionStatus: "", configStatus: "",
           running: false, latestGroup: "", counts: {}, total: 0, complete: 0,
           failed: 0, pending: 0, running_: 0, seconds: 0, failures: [],
-          groups: {}, verdict: "no-data", orphan: true
+          steps: [], groups: {}, verdict: "no-data", orphan: true
         };
       }
       var g = stepGroup(s);
@@ -152,6 +152,7 @@
       row.counts[st] = (row.counts[st] || 0) + 1;
       row.total += 1;
       row.seconds += stepSeconds(s);
+      row.steps.push({ n: Number(s.stepNumber) || 0, st: st });
       if (st === "Complete") row.complete += 1;
       else if (st === "Fail") {
         row.failed += 1;
@@ -174,6 +175,7 @@
       r.failures.sort(function (a, b) { return a.stepNumber - b.stepNumber; });
       r.successRate = r.total ? Math.round((r.complete / r.total) * 1000) / 10 : 0;
       r.verdict = deviceVerdict(r);
+      r.ribbon = ribbon(r);
     });
     // Failures first, then most steps -- the reason someone opens this page is
     // to find what broke, so it must not be below the fold.
@@ -185,6 +187,40 @@
     return rows;
   }
   R.deviceRows = deviceRows;
+
+  /** A device's steps, in order, as a short array of colours -- the grid card
+   *  draws it as a ribbon so the shape of a run is readable without opening
+   *  anything. Capped at RIBBON_MAX: a device with 200 steps would otherwise
+   *  render 200 sub-pixel slivers, which is noise, not a picture. Over the cap
+   *  the steps are bucketed and each bucket takes its WORST status, so a lone
+   *  failure inside a long run can never be averaged out of sight. */
+  var RIBBON_MAX = 24;
+  var RIBBON_RANK = { Fail: 0, Running: 1, Complete: 3 };
+  function ribbonRank(st) { return RIBBON_RANK[st] != null ? RIBBON_RANK[st] : 2; }
+  function ribbonColor(st) {
+    if (st === "Fail") return verdictColor("failed");
+    if (st === "Running") return verdictColor("running");
+    if (st === "Complete") return verdictColor("healthy");
+    return verdictColor("pending");
+  }
+  function ribbon(r) {
+    var steps = (r && r.steps) || [];
+    if (!steps.length) return [];
+    var ordered = steps.slice().sort(function (a, b) { return a.n - b.n; });
+    if (ordered.length <= RIBBON_MAX) {
+      return ordered.map(function (s) { return ribbonColor(s.st); });
+    }
+    var per = ordered.length / RIBBON_MAX, out = [];
+    for (var i = 0; i < RIBBON_MAX; i++) {
+      var bucket = ordered.slice(Math.floor(i * per), Math.floor((i + 1) * per));
+      var worst = bucket.reduce(function (a, s) {
+        return ribbonRank(s.st) < ribbonRank(a) ? s.st : a;
+      }, bucket.length ? bucket[0].st : "Queued");
+      out.push(ribbonColor(worst));
+    }
+    return out;
+  }
+  R.ribbon = ribbon;
 
   /** One word for a device's state. `failed` outranks everything: a run that
    *  carried on past a broken step and finished still needs attention. */
@@ -274,12 +310,96 @@
       steps: totalSteps,
       stepsComplete: completeSteps,
       stepsFailed: failedSteps,
+      // Step-level rate. Kept for the drill-down and the CSV/PDF; it is NOT
+      // what the report leads with -- see deviceSuccessRate.
       successRate: totalSteps ? Math.round((completeSteps / totalSteps) * 1000) / 10 : 0,
+      devicesHealthy: devRows.filter(function (r) { return r.verdict === "healthy"; }).length,
+      devicesPending: devRows.filter(function (r) { return r.verdict === "pending"; }).length,
+      //: THE headline rate: devices fully onboarded / devices in scope.
+      deviceSuccessRate: devRows.length
+        ? Math.round((devRows.filter(function (r) { return r.verdict === "healthy"; }).length /
+                      devRows.length) * 1000) / 10
+        : 0,
       avgSeconds: avg,
       avgRuntime: humanSeconds(avg)
     };
   }
   R.kpis = kpis;
+
+  // ---- device outcome ----------------------------------------------------
+  /** The report's unit of success is the DEVICE, not the step. A fleet where
+   *  980 of 1000 steps completed is not "98% healthy" if the 20 that failed are
+   *  spread across every device in it -- that fleet has onboarded nothing. Step
+   *  tallies still exist below (they answer "why did THIS device fail"), but
+   *  every headline number, the donut and the success rate count devices. */
+  var VERDICT = {
+    failed:    { label: "Failed",      color: "#f2555a", order: 0 },
+    running:   { label: "In progress", color: "#38bdf8", order: 1 },
+    pending:   { label: "Queued",      color: "#5b6673", order: 2 },
+    healthy:   { label: "Onboarded",   color: "#35c98a", order: 3 },
+    "no-data": { label: "No data",     color: "#6b7280", order: 4 }
+  };
+  R.VERDICT = VERDICT;
+  function verdictColor(v) { return (VERDICT[v] || VERDICT["no-data"]).color; }
+  function verdictLabel(v) { return (VERDICT[v] || VERDICT["no-data"]).label; }
+  R.verdictColor = verdictColor;
+  R.verdictLabel = verdictLabel;
+
+  /** Device-verdict mix, shaped like statusTally so the same donut renders it. */
+  function verdictTally(devRows) {
+    var t = {};
+    (devRows || []).forEach(function (r) {
+      var v = r.verdict || "no-data";
+      t[v] = (t[v] || 0) + 1;
+    });
+    return Object.keys(t).map(function (k) {
+      return { key: k, label: verdictLabel(k), value: t[k], color: verdictColor(k),
+               order: VERDICT[k] ? VERDICT[k].order : 99 };
+    }).sort(function (a, b) { return a.order - b.order; });
+  }
+  R.verdictTally = verdictTally;
+
+  /** The one-sentence answer the report opens with. Ordered by what an analyst
+   *  has to act on: a failure outranks progress, progress outranks "all good".
+   *  `focus` is the device the headline is about, so a layout can promote it. */
+  function headline(devRows) {
+    var rows = devRows || [];
+    var failed = rows.filter(function (r) { return r.verdict === "failed"; });
+    var running = rows.filter(function (r) { return r.verdict === "running"; });
+    var pending = rows.filter(function (r) { return r.verdict === "pending"; });
+    var healthy = rows.filter(function (r) { return r.verdict === "healthy"; });
+    if (!rows.length) {
+      return { level: "none", text: "No devices in scope.", detail: "", focus: null };
+    }
+    if (failed.length) {
+      var worst = failed.slice().sort(function (a, b) { return b.failed - a.failed; })[0];
+      var f = worst.failures && worst.failures[0];
+      return {
+        level: "failed",
+        text: failed.length + " of " + rows.length + " device" +
+              (rows.length === 1 ? "" : "s") + " failed to onboard",
+        detail: f ? worst.name + " stopped at step " + f.stepNumber + " -- " + f.name : worst.name,
+        focus: worst
+      };
+    }
+    if (running.length || pending.length) {
+      return {
+        level: "running",
+        text: (running.length + pending.length) + " of " + rows.length +
+              " devices still onboarding",
+        detail: healthy.length + " onboarded, " + running.length + " running, " +
+                pending.length + " queued. No failures.",
+        focus: running[0] || pending[0]
+      };
+    }
+    return {
+      level: "healthy",
+      text: "All " + rows.length + " devices onboarded",
+      detail: "No device has a failed step in scope.",
+      focus: null
+    };
+  }
+  R.headline = headline;
 
   function humanSeconds(n) {
     n = Number(n) || 0;
@@ -372,10 +492,15 @@
       return {
         name: r.name, total: r.total, failed: r.failed, verdict: r.verdict,
         segments: [
-          { key: "complete", value: r.complete,  pct: r.complete / t * 100,  color: statusColor("Complete") },
-          { key: "running",  value: r.running_,  pct: r.running_ / t * 100,  color: statusColor("Running") },
-          { key: "pending",  value: r.pending,   pct: r.pending / t * 100,   color: statusColor("Queued") },
-          { key: "failed",   value: r.failed,    pct: r.failed / t * 100,    color: statusColor("Fail") }
+          // Deliberately the VERDICT palette, not the raw picklist colors. The
+          // ZTP picklist ships pure #ff0000 for Fail and a magenta Queued, so a
+          // bar of mostly-queued steps screamed as loudly as a failing one.
+          // Here colour means one thing: red = act, blue = moving, grey =
+          // waiting, green = done.
+          { key: "complete", value: r.complete,  pct: r.complete / t * 100,  color: verdictColor("healthy") },
+          { key: "running",  value: r.running_,  pct: r.running_ / t * 100,  color: verdictColor("running") },
+          { key: "pending",  value: r.pending,   pct: r.pending / t * 100,   color: verdictColor("pending") },
+          { key: "failed",   value: r.failed,    pct: r.failed / t * 100,    color: verdictColor("failed") }
         ].filter(function (s) { return s.value > 0; })
       };
     });

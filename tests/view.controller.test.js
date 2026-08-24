@@ -269,3 +269,107 @@ describe("ztpRunReport view controller", () => {
     expect($scope.devices).toHaveLength(2);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Three layouts over ONE fetch and ONE filter. The failure this guards against
+// is layout state and data state drifting apart: a selection that survives a
+// refresh as a stale object, or a filter that only reaches the table.
+// ---------------------------------------------------------------------------
+describe("layouts", () => {
+  // One boot() per test: angular-mocks builds a single injector per spec, and
+  // a second ngModule() call in the same test throws "Injector already created".
+  test("defaults to the answer view", () => {
+    expect(boot({}).$scope.layout).toBe("answer");
+  });
+
+  test("config.layout pins grid as the opening view", () => {
+    expect(boot({ layout: "grid" }).$scope.layout).toBe("grid");
+  });
+
+  test("config.layout pins console as the opening view", () => {
+    expect(boot({ layout: "console" }).$scope.layout).toBe("console");
+  });
+
+  test("an unknown configured layout falls back rather than rendering nothing", () => {
+    const { $scope } = boot({ layout: "sunburst" });
+    expect($scope.layout).toBe("answer");
+    expect($scope.isLayout("answer")).toBe(true);
+  });
+
+  test("switching layout does not refetch or disturb the data", () => {
+    const urls = [];
+    const { $scope } = boot({}, { urls });
+    const before = $scope.devices;
+    $scope.setLayout("grid");
+    expect($scope.layout).toBe("grid");
+    expect(urls).toHaveLength(3);        // still just the initial load
+    expect($scope.devices).toBe(before); // same rows, re-read not re-fetched
+  });
+
+  test("the headline names the failing device and hands it to the console view", () => {
+    const { $scope } = boot({});
+    expect($scope.headline.level).toBe("failed");
+    expect($scope.headline.focus.name).toBe("FG2");
+    $scope.selectDevice($scope.headline.focus);
+    $scope.setLayout("console");
+    expect($scope.selected.name).toBe("FG2");
+    expect($scope.selected.failures[0].name).toBe("Get Port Details");
+  });
+});
+
+describe("device selection", () => {
+  test("defaults to the device that needs attention, not the first row", () => {
+    const { $scope } = boot({});
+    expect($scope.selected.name).toBe("FG2");
+    expect($scope.selected.verdict).toBe("failed");
+  });
+
+  test("selection survives a refresh by NAME, not by a stale object reference", () => {
+    const { $scope, $httpBackend } = boot({});
+    $scope.selectDevice($scope.allDevices.find((d) => d.name === "FG1"));
+    const stale = $scope.selected;
+    $scope.load();
+    $httpBackend.flush();
+    expect($scope.selected.name).toBe("FG1");
+    // A rebuild makes new row objects. If the controller had held the old one,
+    // the detail pane would render a device the list beside it no longer has.
+    expect($scope.selected).not.toBe(stale);
+  });
+
+  test("the shared filter drives every layout, and a filtered-out selection clears", () => {
+    const { $scope } = boot({});
+    $scope.selectDevice($scope.allDevices.find((d) => d.name === "FG1"));
+    $scope.filter.q = "FG2";
+    $scope.applyFilter();
+    expect($scope.devices.map((d) => d.name)).toEqual(["FG2"]);
+    // FG1 is still a real device, so the pane keeps showing it rather than
+    // blanking -- but it is no longer in the rail beside it.
+    expect($scope.selected.name).toBe("FG1");
+    expect($scope.devices.some((d) => $scope.isSelected(d))).toBe(false);
+  });
+
+  test("every device row carries a ribbon for the grid card", () => {
+    const { $scope } = boot({});
+    $scope.devices.forEach((d) => {
+      expect(Array.isArray(d.ribbon)).toBe(true);
+      expect(d.ribbon.length).toBe(d.total);
+    });
+  });
+});
+
+describe("device-centric KPIs", () => {
+  test("the headline rate counts devices onboarded, not steps completed", () => {
+    const { $scope } = boot({});
+    // One of two devices is clean: 50% of devices, though 50% of steps too on
+    // this small fixture -- what matters is which field the view reads.
+    expect($scope.kpi.deviceSuccessRate).toBe(50);
+    expect($scope.kpi.devicesHealthy).toBe(1);
+    expect($scope.kpi.devicesFailed).toBe(1);
+  });
+
+  test("the donut counts devices, and its slices sum to the device count", () => {
+    const { $scope } = boot({});
+    expect($scope.verdictDonut.total).toBe($scope.kpi.devices);
+    expect($scope.verdictSlices.reduce((a, s) => a + s.value, 0)).toBe(2);
+  });
+});
