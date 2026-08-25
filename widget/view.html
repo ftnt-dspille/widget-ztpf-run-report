@@ -67,11 +67,17 @@
 
 /* KPI strip */
 .ztp-rr .rr-kpis { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0; }
-.ztp-rr .rr-kpi { flex: 1; min-width: 108px; border: 1px solid var(--rr-line); border-radius: 6px; padding: 10px 12px; background: var(--rr-fill); }
+.ztp-rr .rr-kpi { flex: 1; min-width: 108px; border: 1px solid var(--rr-line); border-radius: 6px; padding: 10px 12px; background: var(--rr-fill);
+  /* margin:0 is load-bearing -- the platform ships Bootstrap, and any
+     generic modifier class we add here inherits its box rules. */
+  margin: 0; }
 .ztp-rr .rr-kpi .n { font-size: var(--rr-t-num); font-weight: 700; line-height: 1; letter-spacing: -.02em; }
 .ztp-rr .rr-kpi .l { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; opacity: .65; margin-top: 5px; }
-.ztp-rr .rr-kpi.alert { border-color: rgba(242,85,90,.5); background: rgba(242,85,90,.08); }
-.ztp-rr .rr-kpi.alert .n { color: var(--rr-fail); }
+/* NOT `.alert` -- that is Bootstrap's, and the platform theme gives it
+   `margin-bottom: 20px`, which shrank this tile relative to its
+   siblings in the flex row. Namespaced so nothing leaks in. */
+.ztp-rr .rr-kpi.rr-alert { border-color: rgba(242,85,90,.5); background: rgba(242,85,90,.08); }
+.ztp-rr .rr-kpi.rr-alert .n { color: var(--rr-fail); }
 .ztp-rr .rr-kpi.good .n { color: var(--rr-ok); }
 .ztp-rr .rr-kpi.clickable { cursor: pointer; }
 .ztp-rr .rr-kpi.clickable:hover { border-color: rgba(42,168,201,.6); }
@@ -269,7 +275,7 @@
          rate reads high on a fleet where nothing actually upgraded. -->
     <div class="rr-kpis">
       <div class="rr-kpi"><div class="n" data-testid="kpi-devices">{{ kpi.devices }}</div><div class="l">Devices</div></div>
-      <div class="rr-kpi clickable" data-ng-class="{alert: kpi.devicesFailed > 0}"
+      <div class="rr-kpi clickable" data-ng-class="{'rr-alert': kpi.devicesFailed > 0}"
            data-ng-click="toggleVerdict('failed')" data-testid="kpi-devices-failed">
         <div class="n">{{ kpi.devicesFailed }}</div><div class="l">Failed</div>
       </div>
