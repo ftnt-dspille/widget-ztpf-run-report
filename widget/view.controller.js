@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport108DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport109DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport108DevCtrl", ztpRunReport108DevCtrl);
+    .controller("ztpRunReport109DevCtrl", ztpRunReport109DevCtrl);
 
-  ztpRunReport108DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
+  ztpRunReport109DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
 
-  function ztpRunReport108DevCtrl($scope, config, $http, $window, $timeout, $q) {
+  function ztpRunReport109DevCtrl($scope, config, $http, $window, $timeout, $q) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -86,10 +86,6 @@
     // Relation SUBfields cannot be projected: asking for "ztpfDevices.name"
     // drops the relation entirely rather than narrowing it, so the two relations
     // this widget joins on are requested whole.
-    var STEP_FIELDS = ["stepNumber", "name", "triggerKey", "queueStatus",
-      "outputStatusMessage", "stepStartTimestamp", "stepStopTimestamp",
-      "stepTimeSeconds", "createDate", "uuid", "ztpfDevices", "ztpfRunGroups",
-      "ztpfGroup"];
     var DEVICE_FIELDS = ["name", "managementIP", "platform", "firmware", "adom",
       "connectionStatus", "configStatus", "ztpfRunning", "ztpfArtifacts",
       "ztpfManagers", "uuid"];
@@ -100,6 +96,32 @@
     // Without an explicit $limit the platform serves a default page of 30. The
     // graph widget shipped that bug: a device on its second run returned a
     // fraction of its records and the picture looked complete.
+    // The step axis is fetched as an AGGREGATE plus a failures-only slice, not
+    // as a page of records. See ztpReport.deviceRowsFromAggregate for why -- in
+    // short, a groupby on a relation returns a scalar where __selectFields
+    // cannot, and the same fleet costs 1.2 KB instead of 5.7 MB.
+    //
+    // AGG_LIMIT is the platform's documented ceiling. It is not a nicety: an
+    // aggregate response is SILENTLY truncated to $limit rows -- no
+    // hydra:totalItems, no flag, nothing to tell a short answer from a complete
+    // one ($limit=10 on this fleet returns a well-formed 10 rows summing to 34
+    // of 955). The ONLY tell is rows === limit, which is why that check below
+    // raises the same "Partial data" banner a short record page does.
+    var AGG_LIMIT = 5000;
+    var STEP_AGGREGATES = [
+      { operator: "groupby", field: "ztpfDevices.name", alias: "device" },
+      { operator: "groupby", field: "ztpfRunGroups.name", alias: "grp" },
+      { operator: "groupby", field: "queueStatus.itemValue", alias: "status" },
+      { operator: "sum", field: "stepTimeSeconds", alias: "secs" },
+      { operator: "max", field: "createDate", alias: "newest" },
+      { operator: "countdistinct", field: "*", alias: "total" }
+    ];
+    // Only FAILED steps come back as records -- the one place step detail is
+    // read (the callout, the timeline, the CSV, the PDF). 4 of 955 on this fleet.
+    var FAIL_FIELDS = ["stepNumber", "name", "triggerKey", "outputStatusMessage",
+      "stepStopTimestamp", "modifyDate", "createDate", "uuid",
+      "ztpfDevices", "ztpfRunGroups", "ztpfGroup"];
+
     function fetchAll() {
       var short = [];
       function query(mod, fields, limit, sort) {
@@ -116,9 +138,39 @@
           return members;
         });
       }
+      function aggregate(mod, aggregates, limit) {
+        var url = "/api/query/" + mod + "?$limit=" + encodeURIComponent(limit);
+        return $http.post(url, { logic: "AND", filters: [], aggregates: aggregates })
+          .then(function (resp) {
+            var d = (resp && resp.data) || {};
+            var rows = d["hydra:member"] || (angular.isArray(d) ? d : []);
+            if (rows.length >= limit) {
+              short.push(mod + " aggregate (hit the " + limit + "-row ceiling)");
+            }
+            return rows;
+          });
+      }
+      function failedSteps(limit) {
+        var url = "/api/query/" + STEP_MODULE + "?$limit=" + encodeURIComponent(limit);
+        var body = {
+          logic: "AND",
+          filters: [{ field: "queueStatus.itemValue", operator: "eq", value: "Fail" }],
+          __selectFields: FAIL_FIELDS, sort: []
+        };
+        return $http.post(url, body).then(function (resp) {
+          var d = (resp && resp.data) || {};
+          var members = d["hydra:member"] || (angular.isArray(d) ? d : []);
+          var total = d["hydra:totalItems"];
+          if (total > members.length) {
+            short.push("failed steps (" + members.length + " of " + total + ")");
+          }
+          return members;
+        });
+      }
       return $q.all({
         devices: query(DEVICE_MODULE, DEVICE_FIELDS, 500),
-        steps: query(STEP_MODULE, STEP_FIELDS, Number($scope.config.stepPage) || 1000),
+        stepAgg: aggregate(STEP_MODULE, STEP_AGGREGATES, AGG_LIMIT),
+        failures: failedSteps(Number($scope.config.stepPage) || 1000),
         groups: query(GROUP_MODULE, GROUP_FIELDS, Number($scope.config.groupPage) || 500,
                       [{ field: "createDate", direction: "DESC" }])
       }).then(function (res) {
@@ -128,8 +180,11 @@
     }
 
     function build(res) {
-      var devRows = R.deviceRows(res.devices, res.steps, { scope: $scope.config.scope });
-      var groupRows = R.runGroupRows(res.groups, res.steps, 0);
+      var devRows = R.deviceRowsFromAggregate(res.devices, res.stepAgg, res.failures,
+                                              { scope: $scope.config.scope });
+      // Steps-per-group and the per-group device list come out of the same
+      // aggregate; only the failure count needs the detail slice.
+      var groupRows = R.runGroupRowsFromAggregate(res.groups, res.stepAgg, res.failures, 0);
 
       $scope.allDevices = devRows;
       $scope.groups = groupRows.slice(0, Number($scope.config.runGroupLimit) || 25);
@@ -337,9 +392,14 @@
 
       // KPI strip
       h.push('<div class="kpis">');
-      [["Devices", k.devices], ["With failures", k.devicesFailed],
-       ["Run groups", k.runGroups], ["Steps", k.steps],
-       ["Failed steps", k.stepsFailed], ["Success rate", (k.successRate || 0) + "%"],
+      // Device-first, exactly as the screen reads. A printed report that leads
+      // with a step-level success rate contradicts the widget it came from --
+      // and flatters the fleet, because a failing device still completes most
+      // of its steps on the way to failing.
+      [["Devices", k.devices], ["Failed", k.devicesFailed],
+       ["In progress", k.devicesRunning], ["Queued", k.devicesPending],
+       ["Devices onboarded", (k.deviceSuccessRate || 0) + "%"],
+       ["Run groups", k.runGroups],
        ["Avg run time", k.avgRuntime || "--"]].forEach(function (p) {
         h.push('<div class="kpi"><div class="n">' + esc(p[1]) + '</div><div class="l">' +
                esc(p[0]) + "</div></div>");
@@ -347,15 +407,15 @@
       h.push("</div>");
 
       // Status mix, redrawn as the same donut the screen shows.
-      if ($scope.statusDonut && $scope.statusDonut.total) {
-        h.push('<div class="panel"><h2>Step status mix</h2><div class="mix">');
+      if ($scope.verdictDonut && $scope.verdictDonut.total) {
+        h.push('<div class="panel"><h2>Device outcome</h2><div class="mix">');
         h.push('<svg width="180" height="180" viewBox="0 0 180 180">');
-        $scope.statusDonut.arcs.forEach(function (a) {
+        $scope.verdictDonut.arcs.forEach(function (a) {
           h.push('<path d="' + a.d + '" fill="' + a.color + '"' +
                  (a.full ? ' fill-rule="evenodd"' : "") + "></path>");
         });
         h.push("</svg><ul class=\"legend\">");
-        $scope.statusSlices.forEach(function (s) {
+        $scope.verdictSlices.forEach(function (s) {
           h.push('<li><span class="sw" style="background:' + s.color + '"></span>' +
                  esc(s.label) + " <b>" + s.value + "</b></li>");
         });

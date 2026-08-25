@@ -2,7 +2,7 @@
   "name": "ztpRunReport",
   "title": "ZTP Run Report",
   "subTitle": "Fleet dashboard over ZTPf2 devices, run groups and automation steps, with CSV and print-to-PDF export.",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "published_date": 1748908800,
   "releaseNotes": "Initial scaffold.",
   "development": true,

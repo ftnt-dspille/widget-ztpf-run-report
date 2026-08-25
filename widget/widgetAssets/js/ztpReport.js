@@ -188,6 +188,160 @@
   }
   R.deviceRows = deviceRows;
 
+  // ---- aggregate-backed roll-up -----------------------------------------
+  /** Same row shape as deviceRows(), built from SERVER-SIDE aggregation
+   *  instead of from every step record.
+   *
+   *  The widget used to fetch a projected page of 1000 step records -- 5.7 MB
+   *  on a modest lab fleet -- and tally them in the browser. It only ever
+   *  needed two things from that payload: per-device COUNTS, and the detail of
+   *  the steps that FAILED. The platform can do the counting itself:
+   *
+   *    POST /api/query/<module>  aggregates: [
+   *      {groupby ztpfDevices.name} {groupby ztpfRunGroups.name}
+   *      {groupby queueStatus.itemValue} {sum stepTimeSeconds}
+   *      {max createDate} {countdistinct *} ]
+   *
+   *  Measured on a live fleet: 5,743,519 bytes -> 1,188. The reason the win is
+   *  so large is not row count, it is that a groupby on a RELATION returns the
+   *  related name as a scalar -- `__selectFields` cannot do that, so the old
+   *  projection still dragged the entire ztpfDevices object back on every row.
+   *
+   *  `aggRows` are those rows: {device, grp, status, secs, newest, total}.
+   *  `failures` are full records for the few steps whose status is Fail,
+   *  fetched separately -- that is the only place step DETAIL is ever read.
+   */
+  function deviceRowsFromAggregate(devices, aggRows, failures, opts) {
+    opts = opts || {};
+    var scope = opts.scope === "all" ? "all" : "latest";
+    var byDevice = {};
+    (devices || []).forEach(function (d) { byDevice[d.name] = blankRow(d); });
+
+    // Newest group per device. `newest` is a max(createDate) and arrives as a
+    // datetime STRING ("2026-08-17 18:05:59.099607"), not the epoch integer the
+    // record fields carry -- compare as strings, never Number() it.
+    var newest = {};
+    (aggRows || []).forEach(function (r) {
+      var dn = r && r.device, g = r && r.grp;
+      if (!dn || !g) return;
+      var t = String(r.newest || "");
+      if (!newest[dn] || t > newest[dn].t) newest[dn] = { t: t, g: g };
+    });
+
+    (aggRows || []).forEach(function (r) {
+      var dn = r && r.device; if (!dn) return;
+      var row = byDevice[dn];
+      if (!row) { row = byDevice[dn] = blankRow({ name: dn }); row.orphan = true; }
+      var g = r.grp || "";
+      if (g) row.groups[g] = true;
+      if (scope === "latest" && newest[dn] && g !== newest[dn].g) return;
+
+      var st = r.status || "Unknown";
+      var n = Number(r.total) || 0;
+      row.counts[st] = (row.counts[st] || 0) + n;
+      row.total += n;
+      row.seconds += Number(r.secs) || 0;
+      if (st === "Complete") row.complete += n;
+      else if (st === "Fail") row.failed += n;
+      else if (st === "Running") row.running_ += n;
+      else if (PENDING[st]) row.pending += n;
+    });
+
+    // Failure DETAIL rides in from the filtered fetch, scoped the same way.
+    (failures || []).forEach(function (s) {
+      var dn = stepDevice(s); if (!dn) return;
+      var row = byDevice[dn];
+      if (!row) { row = byDevice[dn] = blankRow({ name: dn }); row.orphan = true; }
+      var g = stepGroup(s);
+      if (scope === "latest" && newest[dn] && g !== newest[dn].g) return;
+      row.failures.push({
+        device: dn, group: g,
+        stepNumber: Number(s.stepNumber) || 0,
+        name: s.name || "", triggerKey: s.triggerKey || "",
+        message: s.outputStatusMessage || "",
+        when: Number(s.stepStopTimestamp) || Number(s.modifyDate) || 0,
+        uuid: s.uuid || ""
+      });
+    });
+
+    var rows = Object.keys(byDevice).map(function (k) { return byDevice[k]; });
+    rows.forEach(function (r) {
+      r.groupCount = Object.keys(r.groups).length;
+      r.shownGroup = (newest[r.name] && newest[r.name].g) || r.latestGroup || "";
+      r.failures.sort(function (a, b) { return a.stepNumber - b.stepNumber; });
+      r.successRate = r.total ? Math.round((r.complete / r.total) * 1000) / 10 : 0;
+      r.verdict = deviceVerdict(r);
+      r.ribbon = ribbonFromCounts(r);
+    });
+    rows.sort(sortRows);
+    return rows;
+  }
+  R.deviceRowsFromAggregate = deviceRowsFromAggregate;
+
+  function blankRow(d) {
+    d = d || {};
+    return {
+      name: d.name, uuid: d.uuid || "",
+      managementIP: d.managementIP || "", platform: d.platform || "",
+      firmware: d.firmware || "", adom: d.adom || "",
+      manager: relName(d.ztpfManagers),
+      connectionStatus: d.connectionStatus || "", configStatus: d.configStatus || "",
+      running: !!d.ztpfRunning,
+      latestGroup: (d.ztpfArtifacts && d.ztpfArtifacts.ztfGroup) || "",
+      counts: {}, total: 0, complete: 0, failed: 0, pending: 0, running_: 0,
+      seconds: 0, failures: [], steps: [], groups: {}, verdict: "no-data"
+    };
+  }
+
+  function sortRows(a, b) {
+    if ((b.failed > 0) !== (a.failed > 0)) return b.failed - a.failed;
+    if (b.failed !== a.failed) return b.failed - a.failed;
+    return (b.total - a.total) || a.name.localeCompare(b.name);
+  }
+
+  /** The grid card's ribbon, DERIVED rather than read per step.
+   *  An aggregate knows how many steps are in each state but not which step is
+   *  which -- except for the failures, whose real stepNumbers come from the
+   *  detail fetch. ZTP steps execute in order, so the honest reconstruction is:
+   *  pin each known failure at its own position, then fill the rest
+   *  complete -> running -> queued, which is the order a sequential pipeline
+   *  actually progresses through. The failure positions are real; the
+   *  boundary between complete and queued is inferred. */
+  function ribbonFromCounts(r) {
+    var total = r.total;
+    if (!total) return [];
+    var failedAt = {};
+    r.failures.forEach(function (f) {
+      if (f.stepNumber >= 1 && f.stepNumber <= total) failedAt[f.stepNumber - 1] = true;
+    });
+    var fill = [];
+    for (var i = 0; i < r.complete; i++) fill.push(verdictColor("healthy"));
+    for (var j = 0; j < r.running_; j++) fill.push(verdictColor("running"));
+    while (fill.length < total) fill.push(verdictColor("pending"));
+
+    var out = [], k = 0;
+    for (var n = 0; n < total; n++) {
+      if (failedAt[n]) out.push(verdictColor("failed"));
+      else out.push(fill[k++] || verdictColor("pending"));
+    }
+    return out.length <= RIBBON_MAX ? out : bucketRibbon(out);
+  }
+
+  /** Shared with ribbon(): squeeze a long run to a fixed width, each bucket
+   *  taking its WORST cell so one failure cannot be averaged out of sight. */
+  function bucketRibbon(cells) {
+    var rank = {}; rank[verdictColor("failed")] = 0; rank[verdictColor("running")] = 1;
+    rank[verdictColor("pending")] = 2; rank[verdictColor("healthy")] = 3;
+    var per = cells.length / RIBBON_MAX, out = [];
+    for (var i = 0; i < RIBBON_MAX; i++) {
+      var b = cells.slice(Math.floor(i * per), Math.floor((i + 1) * per));
+      out.push(b.reduce(function (a, c) {
+        return (rank[c] == null ? 2 : rank[c]) < (rank[a] == null ? 2 : rank[a]) ? c : a;
+      }, b.length ? b[0] : verdictColor("pending")));
+    }
+    return out;
+  }
+
   /** A device's steps, in order, as a short array of colours -- the grid card
    *  draws it as a ribbon so the shape of a run is readable without opening
    *  anything. Capped at RIBBON_MAX: a device with 200 steps would otherwise
@@ -286,6 +440,45 @@
     return limit > 0 ? rows.slice(0, limit) : rows;
   }
   R.runGroupRows = runGroupRows;
+
+  /** Run-group roll-up from the aggregate, not from a page of step records.
+   *  The aggregate already carries every {device, grp, status, total} tuple, so
+   *  the per-group device list and step count come out of it for free -- no
+   *  second request. Only the failure COUNT wants the detail slice, and that is
+   *  every Fail step by construction (the filter is queueStatus eq Fail), so it
+   *  cannot undercount the way a truncated step page could. */
+  function runGroupRowsFromAggregate(groups, aggRows, failures, limit) {
+    var stepsByGroup = {}, devsByGroup = {}, failByGroup = {};
+    (aggRows || []).forEach(function (r) {
+      var g = r && r.grp; if (!g) return;
+      stepsByGroup[g] = (stepsByGroup[g] || 0) + (Number(r.total) || 0);
+      if (r.device) (devsByGroup[g] = devsByGroup[g] || {})[r.device] = true;
+    });
+    (failures || []).forEach(function (s) {
+      var g = stepGroup(s); if (!g) return;
+      failByGroup[g] = (failByGroup[g] || 0) + 1;
+    });
+    var rows = (groups || []).map(function (g) {
+      var seen = devsByGroup[g.name] ? Object.keys(devsByGroup[g.name]) : [];
+      return {
+        name: g.name, uuid: g.uuid,
+        totalDevices: Number(g.totalDevices) || 0,
+        totalSteps: Number(g.totalSteps) || 0,
+        stepsSeen: stepsByGroup[g.name] || 0,
+        complete: Number(g.totalStepsComplete) || 0,
+        percent: Number(g.totalStepsCompletePercent) || 0,
+        failed: failByGroup[g.name] || 0,
+        runtime: runtimeText(g),
+        seconds: runtimeSeconds(g),
+        running: !!g.ztpfRunning,
+        devices: seen.sort(),
+        createDate: Number(g.createDate) || 0
+      };
+    });
+    rows.sort(function (a, b) { return b.createDate - a.createDate; });
+    return limit > 0 ? rows.slice(0, limit) : rows;
+  }
+  R.runGroupRowsFromAggregate = runGroupRowsFromAggregate;
 
   // ---- KPIs --------------------------------------------------------------
   function kpis(devRows, groupRows, steps) {

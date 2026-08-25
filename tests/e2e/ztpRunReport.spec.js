@@ -27,6 +27,45 @@ const DEVICES = FIX('ztpf_devices');
 const STEPS = FIX('ztpf_device_automation_steps');
 const GROUPS = FIX('ztpf_run_groups');
 
+// The widget no longer pulls the step collection -- it asks the platform to
+// aggregate it (groupby device x run group x status, + sum/max/count) and then
+// fetches records ONLY for the steps that failed. So the spec has to answer the
+// way the server does. Deriving both from the same STEPS fixture keeps one
+// source of truth: change the fixture and the aggregate follows.
+const memberOf = (o) => (o && o['hydra:member']) || [];
+const relName = (r) => (Array.isArray(r) ? (r[0] || {}).name : (r || {}).name) || '';
+const statusOf = (s) => (s.queueStatus && s.queueStatus.itemValue) || s.queueStatus || '';
+
+function aggregateSteps() {
+  const by = new Map();
+  memberOf(STEPS).forEach((s) => {
+    const device = relName(s.ztpfDevices);
+    const grp = relName(s.ztpfRunGroups) || s.ztpfGroup || '';
+    const status = statusOf(s);
+    if (!device) return;
+    const key = device + '|' + grp + '|' + status;
+    const row = by.get(key) || { device, grp, status, secs: 0, newest: '', total: 0 };
+    row.total += 1;
+    row.secs += Number(s.stepTimeSeconds) || 0;
+    // max(createDate) comes back as a datetime STRING from the platform, and
+    // the widget compares it as one -- so emit a string here too, ordered the
+    // same way the epoch is.
+    const stamp = new Date((Number(s.createDate) || 0) * 1000).toISOString()
+      .replace('T', ' ').replace('Z', '');
+    if (stamp > row.newest) row.newest = stamp;
+    by.set(key, row);
+  });
+  return { 'hydra:member': [...by.values()] };
+}
+
+function failedSteps() {
+  const m = memberOf(STEPS).filter((s) => statusOf(s) === 'Fail');
+  return { 'hydra:member': m, 'hydra:totalItems': m.length };
+}
+
+const STEP_AGG = aggregateSteps();
+const STEP_FAILS = failedSteps();
+
 async function resolveId(request) {
   const resp = await request.get(`${HARNESS}/_fsr/widgets`);
   const data = await resp.json();
@@ -44,7 +83,13 @@ test.describe('ztpRunReport', () => {
     // Order matters: the steps route is registered first because
     // '**/api/3/ztpf_devices**' would otherwise also match nothing here, but
     // keeping the most specific paths first makes the intent obvious.
-    await page.route('**/api/query/ztpf_device_automation_steps**', (r) => r.fulfill(json(STEPS)));
+    // One URL, two different questions -- branch on the body exactly as the
+    // platform does, or the aggregate and the failures slice get crossed.
+    await page.route('**/api/query/ztpf_device_automation_steps**', (r) => {
+      let body = {};
+      try { body = JSON.parse(r.request().postData() || '{}'); } catch (e) { /* treat as records */ }
+      return r.fulfill(json(body.aggregates && body.aggregates.length ? STEP_AGG : STEP_FAILS));
+    });
     await page.route('**/api/query/ztpf_run_groups**', (r) => r.fulfill(json(GROUPS)));
     await page.route('**/api/query/ztpf_devices**', (r) => r.fulfill(json(DEVICES)));
     await page.addInitScript((args) => {

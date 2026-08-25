@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.8/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.9/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -133,27 +133,45 @@
 .ztp-rr .tl li .tl-msg { font-size: var(--rr-t-micro); color: var(--rr-fail); margin-top: 2px; }
 
 /* GRID layout */
-.ztp-rr .rr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
-.ztp-rr .dev-card { border: 1px solid var(--rr-line); border-top: 3px solid var(--rr-wait); border-radius: 7px; padding: 12px 13px; cursor: pointer; background: var(--rr-fill); }
-.ztp-rr .dev-card:hover { border-color: var(--rr-line-2); }
+.ztp-rr .rr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; margin-top: 12px; }
+.ztp-rr .dev-card { border: 1px solid var(--rr-line); border-top: 3px solid var(--rr-wait); border-radius: 9px; padding: 15px 16px 14px; cursor: pointer; background: var(--rr-fill); transition: border-color .12s, transform .12s; }
+.ztp-rr .dev-card:hover { border-color: var(--rr-line-2); transform: translateY(-1px); }
 .ztp-rr .dev-card.v-failed { border-top-color: var(--rr-fail); }
 .ztp-rr .dev-card.v-running { border-top-color: var(--rr-run); }
 .ztp-rr .dev-card.v-healthy { border-top-color: var(--rr-ok); }
 .ztp-rr .dev-card .c-name { font-size: var(--rr-t-lead); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ztp-rr .dev-card .c-sub { font-size: var(--rr-t-micro); opacity: .6; margin-top: 1px; }
-.ztp-rr .dev-card .c-ribbon { display: flex; gap: 2px; margin: 11px 0 8px; }
-.ztp-rr .dev-card .c-ribbon i { flex: 1; height: 7px; border-radius: 1px; background: rgba(128,128,128,.2); }
+.ztp-rr .dev-card .c-ribbon { display: flex; gap: 3px; margin: 14px 0 11px; }
+.ztp-rr .dev-card .c-ribbon i { flex: 1; height: 8px; border-radius: 2px; background: rgba(128,128,128,.2); }
 .ztp-rr .dev-card .c-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--rr-t-micro); }
 .ztp-rr .dev-card .c-fail { color: var(--rr-fail); font-size: var(--rr-t-micro); margin-top: 7px; line-height: 1.35; }
 
-/* table */
-.ztp-rr table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.ztp-rr th, .ztp-rr td { padding: 7px 9px; text-align: left; border-bottom: 1px solid rgba(128,128,128,.18); }
-.ztp-rr th { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; opacity: .65; font-weight: 600; }
+/* table
+   The mockups' tables read better than a default-bordered grid for three
+   reasons, all reproduced here: rows get real vertical rhythm (11px, not 7),
+   numbers are right-aligned and tabular so digits line up in a column instead
+   of ragging, and the whole thing sits in a rounded panel with a sticky header
+   rather than floating loose on the page background. */
+.ztp-rr .rr-tablewrap { border: 1px solid var(--rr-line); border-radius: 8px; overflow: hidden; background: var(--rr-fill); }
+.ztp-rr .rr-tablewrap.scroll { overflow-x: auto; }
+.ztp-rr table { width: 100%; border-collapse: collapse; font-size: var(--rr-t-body); }
+.ztp-rr th, .ztp-rr td { padding: 11px 14px; text-align: left; border-bottom: 1px solid rgba(128,128,128,.14); }
+.ztp-rr thead th { position: sticky; top: 0; z-index: 1; background: rgba(128,128,128,.09); backdrop-filter: blur(6px); }
+.ztp-rr th { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; opacity: .7; font-weight: 700; white-space: nowrap; }
+.ztp-rr tbody tr:last-child td { border-bottom: 0; }
+/* Numeric columns: tabular figures, right-aligned. Ragged left-aligned numbers
+   were the single biggest thing making these tables look unfinished. */
+.ztp-rr td.num, .ztp-rr th.num { text-align: right; font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
 .ztp-rr tbody tr.dev-row { cursor: pointer; }
 .ztp-rr tbody tr.dev-row:hover { background: var(--rr-hover); }
+.ztp-rr tbody tr.has-fail { background: rgba(242,85,90,.045); }
 .ztp-rr tr.has-fail td:first-child { box-shadow: inset 3px 0 0 var(--rr-fail); }
-.ztp-rr .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.ztp-rr td .dev-name { font-weight: 700; }
+/* A count of zero is not news -- dim it so the eye lands on the ones that are. */
+.ztp-rr .zero { opacity: .35; }
+.ztp-rr .num-fail { color: var(--rr-fail); font-weight: 700; }
+.ztp-rr .pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 20px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; }
+.ztp-rr .pill:before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
 .ztp-rr .verdict-failed { background: rgba(242,85,90,.15); color: var(--rr-fail); }
 .ztp-rr .verdict-running { background: rgba(56,189,248,.15); color: var(--rr-run); }
 .ztp-rr .verdict-pending { background: rgba(128,128,128,.16); color: var(--rr-wait); }
@@ -366,28 +384,29 @@
       </div>
 
       <div class="section-title">All devices</div>
+      <div class="rr-tablewrap scroll">
       <table data-testid="rr-device-table">
         <thead>
           <tr>
             <th>Device</th><th>Mgmt IP</th><th>Platform</th><th>Firmware</th>
-            <th>Latest run group</th><th>State</th><th>Steps</th><th>Failed</th>
-            <th>Rate</th><th>Time</th>
+            <th>Latest run group</th><th>State</th><th class="num">Steps</th><th class="num">Failed</th>
+            <th class="num">Rate</th><th class="num">Time</th>
           </tr>
         </thead>
         <tbody>
           <tr data-ng-repeat-start="d in devices" class="dev-row"
               data-ng-class="{'has-fail': d.failed > 0}" data-ng-click="toggleExpand(d.name)">
-            <td><b>{{ d.name }}</b></td>
+            <td><span class="dev-name">{{ d.name }}</span></td>
             <td class="mono">{{ d.managementIP || '--' }}</td>
             <td>{{ d.platform || '--' }}</td>
             <td class="mono">{{ d.firmware || '--' }}</td>
             <td class="mono">{{ d.shownGroup || '--' }}</td>
             <td><span class="pill" data-ng-class="verdictClass(d.verdict)">{{ verdictLabel(d.verdict) }}</span></td>
-            <td>{{ d.total }}</td>
-            <td><b data-ng-if="d.failed" style="color:#f2555a">{{ d.failed }}</b>
+            <td class="num">{{ d.total }}</td>
+            <td class="num"><b data-ng-if="d.failed" class="num-fail">{{ d.failed }}</b>
                 <span data-ng-if="!d.failed">0</span></td>
-            <td>{{ d.successRate }}%</td>
-            <td>{{ human(d.seconds) }}</td>
+            <td class="num">{{ d.successRate }}%</td>
+            <td class="num">{{ human(d.seconds) }}</td>
           </tr>
           <tr data-ng-repeat-end data-ng-if="expanded[d.name]" class="fail-detail">
             <td colspan="10">
@@ -412,6 +431,7 @@
           </tr>
         </tbody>
       </table>
+      </div>
       <div class="rr-state" data-ng-if="!devices.length" data-testid="rr-empty">
         No devices match the current filter.
       </div>
@@ -500,26 +520,28 @@
     <!-- Run groups: shared tail, every layout. -->
     <div data-ng-if="config.showRunGroups && groups.length">
       <div class="section-title">Recent run groups</div>
+      <div class="rr-tablewrap scroll">
       <table data-testid="rr-group-table">
         <thead>
-          <tr><th>Run group</th><th>Created</th><th>Devices</th><th>Steps</th>
-              <th>Complete</th><th>Failed</th><th>Runtime</th><th>State</th></tr>
+          <tr><th>Run group</th><th>Created</th><th class="num">Devices</th><th class="num">Steps</th>
+              <th class="num">Complete</th><th class="num">Failed</th><th class="num">Runtime</th><th>State</th></tr>
         </thead>
         <tbody>
           <tr data-ng-repeat="g in groups" data-ng-class="{'has-fail': g.failed > 0}">
             <td class="mono">{{ g.name }}</td>
             <td class="mono">{{ stamp(g.createDate) }}</td>
-            <td>{{ g.totalDevices }}</td>
-            <td>{{ g.totalSteps }}</td>
-            <td>{{ g.percent }}%</td>
-            <td><b data-ng-if="g.failed" style="color:#f2555a">{{ g.failed }}</b>
+            <td class="num">{{ g.totalDevices }}</td>
+            <td class="num">{{ g.totalSteps }}</td>
+            <td class="num">{{ g.percent }}%</td>
+            <td class="num"><b data-ng-if="g.failed" class="num-fail">{{ g.failed }}</b>
                 <span data-ng-if="!g.failed">0</span></td>
-            <td>{{ g.runtime || '--' }}</td>
+            <td class="num">{{ g.runtime || '--' }}</td>
             <td><span class="pill" data-ng-class="g.running ? 'verdict-running' : 'verdict-healthy'">
               {{ g.running ? 'running' : 'done' }}</span></td>
           </tr>
         </tbody>
       </table>
+      </div>
     </div>
 
   </div>

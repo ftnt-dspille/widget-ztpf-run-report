@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport108DevCtrl";
+const CTRL_NAME = "ztpRunReport109DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -49,6 +49,21 @@ function hydra(members, total) {
   return { "hydra:member": members, "hydra:totalItems": total == null ? members.length : total };
 }
 
+// The step axis is now server-side aggregated. These rows are the shape the
+// platform returns for
+//   groupby ztpfDevices.name / ztpfRunGroups.name / queueStatus.itemValue
+//   + sum(stepTimeSeconds) + max(createDate) + countdistinct(*)
+// captured from a live appliance -- note `newest` is a datetime STRING, not the
+// epoch integer the record fields carry.
+const AGG = [
+  { device: "FG1", grp: "rg-2", status: "Complete", secs: 10,
+    newest: "2026-08-17 18:05:59.099607", total: 1 },
+  { device: "FG2", grp: "rg-2", status: "Fail", secs: 0,
+    newest: "2026-08-17 18:06:10.000000", total: 1 }
+];
+// Only failed steps come back as records.
+const FAILS = STEPS.filter((s) => s.queueStatus.itemValue === "Fail");
+
 function boot(config, opts) {
   opts = opts || {};
   let $scope, $httpBackend, $timeout;
@@ -66,9 +81,16 @@ function boot(config, opts) {
         function (method, url, data) {
           if (opts.urls) opts.urls.push(url);
           if (opts.bodies) opts.bodies.push(JSON.parse(data));
+          // The step module is hit TWICE with different bodies -- once for the
+          // aggregate, once for the failures-only slice. Branch on the body,
+          // the way the server does, or the two answers get crossed.
+          if (typeof body === "function") return [opts.status || 200, body(JSON.parse(data))];
           return [opts.status || 200, body];
         });
-    reply("ztpf_device_automation_steps", opts.steps || hydra(STEPS, opts.stepTotal));
+    reply("ztpf_device_automation_steps", (b) =>
+      b.aggregates && b.aggregates.length
+        ? hydra(opts.agg || AGG)
+        : hydra(opts.failures || FAILS, opts.failTotal));
     reply("ztpf_run_groups", opts.groups || hydra(GROUPS));
     reply("ztpf_devices", opts.devices || hydra(DEVICES));
     $scope = _$rootScope_.$new();
@@ -91,37 +113,82 @@ describe("ztpRunReport view controller", () => {
 
   test("asks for an explicit page size on every fetch", () => {
     // The platform serves 30 by default. ztpAutomationGraph shipped this bug:
-    // a short page drew a graph that looked complete.
+    // a short page drew a graph that looked complete. It matters MORE for the
+    // aggregate, which is truncated to $limit rows with no totalItems and no
+    // flag of any kind.
     const urls = [];
     boot({}, { urls });
-    expect(urls).toHaveLength(3);
+    expect(urls).toHaveLength(4);   // devices, step aggregate, failures, groups
     urls.forEach((u) => expect(u).toMatch(/\$limit=\d+/));
   });
 
-  test("every fetch carries a field projection", () => {
+  test("every record fetch carries a field projection", () => {
     // Not cosmetic: the unprojected step collection is 14 MB on a lab fleet and
     // froze the browser tab. Losing the projection would look like the widget
     // simply hanging.
     const bodies = [];
     boot({}, { bodies });
-    expect(bodies).toHaveLength(3);
-    bodies.forEach((b) => {
+    expect(bodies).toHaveLength(4);
+    const records = bodies.filter((b) => !b.aggregates);
+    expect(records).toHaveLength(3);
+    records.forEach((b) => {
       expect(Array.isArray(b.__selectFields)).toBe(true);
       expect(b.__selectFields.length).toBeGreaterThan(3);
     });
-    const stepFields = bodies.find((b) => b.__selectFields.indexOf("stepNumber") !== -1);
+    const stepFields = records.find((b) => b.__selectFields.indexOf("stepNumber") !== -1);
     expect(stepFields).toBeDefined();
     // The two relations the report joins on cannot be narrowed -- asking for
     // "ztpfDevices.name" drops the relation entirely -- so they must be asked
-    // for whole or the join silently returns nothing.
+    // for whole or the join silently returns nothing. (This is also exactly why
+    // the aggregate is such a large win: a groupby on the relation returns the
+    // name as a scalar, which no projection can do.)
     expect(stepFields.__selectFields).toContain("ztpfDevices");
     expect(stepFields.__selectFields).toContain("ztpfRunGroups");
   });
 
+  test("the step axis is aggregated server-side, and asks only for failed records", () => {
+    const bodies = [];
+    boot({}, { bodies });
+    const agg = bodies.find((b) => b.aggregates && b.aggregates.length);
+    expect(agg).toBeDefined();
+    const ops = agg.aggregates.map((a) => a.operator + ":" + a.field);
+    expect(ops).toContain("groupby:ztpfDevices.name");
+    expect(ops).toContain("groupby:queueStatus.itemValue");
+    expect(ops).toContain("countdistinct:*");
+    // Every aggregate must carry an alias -- the platform reads it directly.
+    agg.aggregates.forEach((a) => expect(typeof a.alias).toBe("string"));
+
+    // The only records pulled from the step module are the failures.
+    const failFetch = bodies.find(
+      (b) => !b.aggregates && b.filters && b.filters.length &&
+             b.filters[0].field === "queueStatus.itemValue");
+    expect(failFetch).toBeDefined();
+    expect(failFetch.filters[0].value).toBe("Fail");
+    // `eq` does NOT lowercase its value (unlike `in`/`like`), so the picklist
+    // casing has to be exact.
+    expect(failFetch.filters[0].operator).toBe("eq");
+  });
+
   test("says so out loud when the box has more records than it returned", () => {
-    const { $scope } = boot({}, { stepTotal: 5000 });
+    const { $scope } = boot({}, { failTotal: 5000 });
     expect($scope.truncated).toMatch(/Partial data/);
-    expect($scope.truncated).toMatch(/ztpf_device_automation_steps/);
+    expect($scope.truncated).toMatch(/failed steps/);
+  });
+
+  test("a silently truncated AGGREGATE is caught by the row-ceiling check", () => {
+    // This is the nastiest failure mode on the query API: an aggregate response
+    // is cut to $limit rows with NO hydra:totalItems and no marker -- a short
+    // answer is byte-for-byte indistinguishable from a complete one. Live,
+    // $limit=10 returned a well-formed 10 rows summing to 34 of 955 steps.
+    // rows === limit is the only tell there is.
+    const agg = [];
+    for (let i = 0; i < 5000; i++) {
+      agg.push({ device: "FG" + i, grp: "rg-2", status: "Complete",
+                 secs: 1, newest: "2026-08-17 18:05:59.099607", total: 1 });
+    }
+    const { $scope } = boot({}, { agg });
+    expect($scope.truncated).toMatch(/Partial data/);
+    expect($scope.truncated).toMatch(/ceiling/);
   });
 
   test("stays quiet when the fetch was complete", () => {
@@ -229,7 +296,7 @@ describe("ztpRunReport view controller", () => {
       expect(html).toContain("Get Port Details");
       expect(html).toContain("No Output Status Template");
       expect(html).toContain("FG1");
-      expect(html).toContain("Failed steps");
+      expect(html).toContain("Devices onboarded");
       expect(html).toContain("rg-2");
       // Charts must be inline SVG: the print window is a fresh document with no
       // access to this page's scripts, and FortiSOAR's CSP blocks CDN loads.
@@ -238,17 +305,19 @@ describe("ztpRunReport view controller", () => {
     });
 
     test("a clean fleet prints a 'no failures' panel rather than an empty table", () => {
-      const clean = [Object.assign({}, STEPS[0]),
-                     Object.assign({}, STEPS[1], { queueStatus: qs("Complete") })];
-      const { $scope } = boot({}, { steps: hydra(clean) });
+      // No failure records at all, and an aggregate with nothing in Fail.
+      const clean = AGG.map((r) => Object.assign({}, r, { status: "Complete" }));
+      const { $scope } = boot({}, { agg: clean, failures: [] });
       expect($scope._printableHtml()).toContain("No failures");
     });
 
     test("record text is escaped, not injected, into the report document", () => {
+      // The injection surface moved: step text now reaches the report only
+      // through the failures slice, so that is what has to be escaped.
       const nasty = [Object.assign({}, STEPS[1], {
         outputStatusMessage: "<img src=x onerror=alert(1)>"
       })];
-      const { $scope } = boot({}, { steps: hydra(nasty) });
+      const { $scope } = boot({}, { failures: nasty });
       const html = $scope._printableHtml();
       expect(html).toContain("&lt;img src=x");
       expect(html).not.toContain("<img src=x");
@@ -302,7 +371,7 @@ describe("layouts", () => {
     const before = $scope.devices;
     $scope.setLayout("grid");
     expect($scope.layout).toBe("grid");
-    expect(urls).toHaveLength(3);        // still just the initial load
+    expect(urls).toHaveLength(4);        // still just the initial load
     expect($scope.devices).toBe(before); // same rows, re-read not re-fetched
   });
 
