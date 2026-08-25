@@ -75,8 +75,9 @@
 .ztp-rr .rr-kpi.good .n { color: var(--rr-ok); }
 .ztp-rr .rr-kpi.clickable { cursor: pointer; }
 .ztp-rr .rr-kpi.clickable:hover { border-color: rgba(42,168,201,.6); }
-.ztp-rr .rr-kpis.compact .rr-kpi { padding: 7px 10px; }
-.ztp-rr .rr-kpis.compact .rr-kpi .n { font-size: 18px; }
+/* The KPI strip is SHARED chrome -- it sits above every layout and reads the
+   same numbers in all three. It used to shrink to 18px outside the answer
+   layout, which made the type jump when you switched views. One size. */
 
 /* charts row */
 .ztp-rr .rr-charts { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
@@ -266,7 +267,7 @@
 
     <!-- KPIs. Every one of these counts DEVICES first: a step-level success
          rate reads high on a fleet where nothing actually upgraded. -->
-    <div class="rr-kpis" data-ng-class="{compact: !isLayout('answer')}">
+    <div class="rr-kpis">
       <div class="rr-kpi"><div class="n" data-testid="kpi-devices">{{ kpi.devices }}</div><div class="l">Devices</div></div>
       <div class="rr-kpi clickable" data-ng-class="{alert: kpi.devicesFailed > 0}"
            data-ng-click="toggleVerdict('failed')" data-testid="kpi-devices-failed">
