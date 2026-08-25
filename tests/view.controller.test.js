@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1010DevCtrl";
+const CTRL_NAME = "ztpRunReport1011DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 

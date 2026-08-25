@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1010DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1011DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1010DevCtrl", ztpRunReport1010DevCtrl);
+    .controller("ztpRunReport1011DevCtrl", ztpRunReport1011DevCtrl);
 
-  ztpRunReport1010DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
+  ztpRunReport1011DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
 
-  function ztpRunReport1010DevCtrl($scope, config, $http, $window, $timeout, $q) {
+  function ztpRunReport1011DevCtrl($scope, config, $http, $window, $timeout, $q) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
