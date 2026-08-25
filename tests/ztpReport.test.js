@@ -386,7 +386,7 @@ describe("running-group runtime sentinel", () => {
 describe("device-centric outcome", () => {
   // Three devices, ten steps each. Two devices failed their LAST step; the
   // other 28 steps completed. Step-level that reads 93% healthy. Device-level
-  // it is 33%, and the fleet has onboarded one box out of three.
+  // it is 33%, and the fleet has upgraded one box out of three.
   function fleet() {
     const devs = ["A", "B", "C"].map((n) => ({ name: n, uuid: "d" + n }));
     const steps = [];
@@ -415,7 +415,7 @@ describe("device-centric outcome", () => {
     });
     const k = R.kpis(rows, [], scoped);
     expect(k.successRate).toBeGreaterThan(90);   // 28/30 steps complete
-    expect(k.deviceSuccessRate).toBe(33.3);      // 1/3 devices onboarded
+    expect(k.deviceSuccessRate).toBe(33.3);      // 1/3 devices upgraded
     expect(k.devicesFailed).toBe(2);
     expect(k.devicesHealthy).toBe(1);
   });

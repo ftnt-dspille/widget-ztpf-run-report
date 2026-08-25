@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.9/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.10/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -19,7 +19,7 @@
    charts -- so a fleet that was merely QUEUED looked as alarming as one that
    had failed. Here colour carries exactly one meaning:
        red   = a device needs a human      grey  = waiting, nothing wrong
-       blue  = moving on its own           green = onboarded, done
+       blue  = moving on its own           green = upgraded, done
    And the ramp is real (11/13/16/28/44): the old template was 11-12px for
    almost everything, so nothing on it could be scanned first. */
 .ztp-rr {
@@ -265,7 +265,7 @@
     </div>
 
     <!-- KPIs. Every one of these counts DEVICES first: a step-level success
-         rate reads high on a fleet where nothing actually onboarded. -->
+         rate reads high on a fleet where nothing actually upgraded. -->
     <div class="rr-kpis" data-ng-class="{compact: !isLayout('answer')}">
       <div class="rr-kpi"><div class="n" data-testid="kpi-devices">{{ kpi.devices }}</div><div class="l">Devices</div></div>
       <div class="rr-kpi clickable" data-ng-class="{alert: kpi.devicesFailed > 0}"
@@ -279,7 +279,7 @@
         <div class="n">{{ kpi.devicesPending }}</div><div class="l">Queued</div>
       </div>
       <div class="rr-kpi" data-ng-class="{good: kpi.deviceSuccessRate >= 99}" data-testid="kpi-device-rate">
-        <div class="n">{{ kpi.deviceSuccessRate }}%</div><div class="l">Devices onboarded</div>
+        <div class="n">{{ kpi.deviceSuccessRate }}%</div><div class="l">Devices upgraded</div>
       </div>
       <div class="rr-kpi"><div class="n">{{ kpi.runGroups }}</div><div class="l">Run groups</div></div>
       <div class="rr-kpi"><div class="n">{{ kpi.avgRuntime }}</div><div class="l">Avg run time</div></div>

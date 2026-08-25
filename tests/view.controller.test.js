@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport109DevCtrl";
+const CTRL_NAME = "ztpRunReport1010DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -296,7 +296,7 @@ describe("ztpRunReport view controller", () => {
       expect(html).toContain("Get Port Details");
       expect(html).toContain("No Output Status Template");
       expect(html).toContain("FG1");
-      expect(html).toContain("Devices onboarded");
+      expect(html).toContain("Devices upgraded");
       expect(html).toContain("rg-2");
       // Charts must be inline SVG: the print window is a fresh document with no
       // access to this page's scripts, and FortiSOAR's CSP blocks CDN loads.
@@ -427,7 +427,7 @@ describe("device selection", () => {
 });
 
 describe("device-centric KPIs", () => {
-  test("the headline rate counts devices onboarded, not steps completed", () => {
+  test("the headline rate counts devices upgraded, not steps completed", () => {
     const { $scope } = boot({});
     // One of two devices is clean: 50% of devices, though 50% of steps too on
     // this small fixture -- what matters is which field the view reads.

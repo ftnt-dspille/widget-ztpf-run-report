@@ -112,7 +112,7 @@ test.describe('ztpRunReport', () => {
     // The report's unit of success is the DEVICE. The step-level rate is still
     // computed (the drill-down and the CSV use it) but it is deliberately not
     // on the headline strip: a fleet can complete most of its steps and still
-    // have onboarded nothing.
+    // have upgraded nothing.
     await expect(page.getByTestId('kpi-device-rate')).toContainText('%');
     await expect(page.getByTestId('rr-headline-text')).toContainText('1 of 4');
     await expect(page.getByTestId('rr-truncated')).toHaveCount(0);
@@ -304,7 +304,7 @@ test.describe('ztpRunReport', () => {
   test('the headline states the verdict and jumps to the failing device', async ({ page }) => {
     await mount(page);
     await expect(page.getByTestId('rr-headline')).toBeVisible();
-    await expect(page.getByTestId('rr-headline-text')).toContainText('failed to onboard');
+    await expect(page.getByTestId('rr-headline-text')).toContainText('failed to upgrade');
     await page.getByTestId('rr-headline-cta').click();
     await expect(page.getByTestId('rr-layout-body-console')).toBeVisible();
     await expect(page.getByTestId('rr-detail')).toContainText('fgt-branch-02');

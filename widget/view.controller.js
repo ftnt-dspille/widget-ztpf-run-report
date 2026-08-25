@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport109DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1010DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport109DevCtrl", ztpRunReport109DevCtrl);
+    .controller("ztpRunReport1010DevCtrl", ztpRunReport1010DevCtrl);
 
-  ztpRunReport109DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
+  ztpRunReport1010DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
 
-  function ztpRunReport109DevCtrl($scope, config, $http, $window, $timeout, $q) {
+  function ztpRunReport1010DevCtrl($scope, config, $http, $window, $timeout, $q) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -204,7 +204,7 @@
       $scope.kpi = R.kpis(devRows, groupRows, scoped);
       // The donut counts DEVICES, not steps. A step-status mix answers "how
       // busy is the fleet"; the question this report exists for is "how many
-      // devices are actually onboarded", and those two disagree badly whenever
+      // devices are actually upgraded", and those two disagree badly whenever
       // one failure is spread thin across a lot of completed work.
       $scope.verdictSlices = R.verdictTally(devRows);
       $scope.verdictDonut = R.donut($scope.verdictSlices, { cx: 90, cy: 90, r: 78, inner: 52 });
@@ -398,7 +398,7 @@
       // of its steps on the way to failing.
       [["Devices", k.devices], ["Failed", k.devicesFailed],
        ["In progress", k.devicesRunning], ["Queued", k.devicesPending],
-       ["Devices onboarded", (k.deviceSuccessRate || 0) + "%"],
+       ["Devices upgraded", (k.deviceSuccessRate || 0) + "%"],
        ["Run groups", k.runGroups],
        ["Avg run time", k.avgRuntime || "--"]].forEach(function (p) {
         h.push('<div class="kpi"><div class="n">' + esc(p[1]) + '</div><div class="l">' +

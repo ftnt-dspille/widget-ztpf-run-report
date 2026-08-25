@@ -508,7 +508,7 @@
       successRate: totalSteps ? Math.round((completeSteps / totalSteps) * 1000) / 10 : 0,
       devicesHealthy: devRows.filter(function (r) { return r.verdict === "healthy"; }).length,
       devicesPending: devRows.filter(function (r) { return r.verdict === "pending"; }).length,
-      //: THE headline rate: devices fully onboarded / devices in scope.
+      //: THE headline rate: devices fully upgraded / devices in scope.
       deviceSuccessRate: devRows.length
         ? Math.round((devRows.filter(function (r) { return r.verdict === "healthy"; }).length /
                       devRows.length) * 1000) / 10
@@ -522,14 +522,14 @@
   // ---- device outcome ----------------------------------------------------
   /** The report's unit of success is the DEVICE, not the step. A fleet where
    *  980 of 1000 steps completed is not "98% healthy" if the 20 that failed are
-   *  spread across every device in it -- that fleet has onboarded nothing. Step
+   *  spread across every device in it -- that fleet has upgraded nothing. Step
    *  tallies still exist below (they answer "why did THIS device fail"), but
    *  every headline number, the donut and the success rate count devices. */
   var VERDICT = {
     failed:    { label: "Failed",      color: "#f2555a", order: 0 },
     running:   { label: "In progress", color: "#38bdf8", order: 1 },
     pending:   { label: "Queued",      color: "#5b6673", order: 2 },
-    healthy:   { label: "Onboarded",   color: "#35c98a", order: 3 },
+    healthy:   { label: "Upgraded",   color: "#35c98a", order: 3 },
     "no-data": { label: "No data",     color: "#6b7280", order: 4 }
   };
   R.VERDICT = VERDICT;
@@ -570,7 +570,7 @@
       return {
         level: "failed",
         text: failed.length + " of " + rows.length + " device" +
-              (rows.length === 1 ? "" : "s") + " failed to onboard",
+              (rows.length === 1 ? "" : "s") + " failed to upgrade",
         detail: f ? worst.name + " stopped at step " + f.stepNumber + " -- " + f.name : worst.name,
         focus: worst
       };
@@ -579,15 +579,15 @@
       return {
         level: "running",
         text: (running.length + pending.length) + " of " + rows.length +
-              " devices still onboarding",
-        detail: healthy.length + " onboarded, " + running.length + " running, " +
+              " devices still upgrading",
+        detail: healthy.length + " upgraded, " + running.length + " running, " +
                 pending.length + " queued. No failures.",
         focus: running[0] || pending[0]
       };
     }
     return {
       level: "healthy",
-      text: "All " + rows.length + " devices onboarded",
+      text: "All " + rows.length + " devices upgraded",
       detail: "No device has a failed step in scope.",
       focus: null
     };
