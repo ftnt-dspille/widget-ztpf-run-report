@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.19/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.20/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -294,13 +294,45 @@
 .ztp-rr .step-caret { background: none; border: 0; padding: 0 2px; cursor: pointer; color: inherit; }
 .ztp-rr table.rr-steps tr.open td { background: rgba(42,168,201,.06); }
 .ztp-rr table.rr-steps tr.step-doc-row td { padding: 0 8px 8px; background: rgba(128,128,128,.05); }
-/* The step's own report. `pre` because it is rendered as TEXT, never as HTML
-   -- see the template. Scrolls in its own box so a long report cannot push
-   the rest of the run off the screen. */
-.ztp-rr .step-doc { margin: 0; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: var(--rr-t-micro); line-height: 1.5; padding: 8px 10px; border-radius: 6px;
+/* The step's own report. Scrolls in its own box so a long one cannot push the
+   rest of the run off the screen. */
+.ztp-rr .step-doc { position: relative; max-height: 360px; overflow: auto;
+  font-size: var(--rr-t-micro); line-height: 1.55; padding: 8px 10px; border-radius: 6px;
   border: 1px solid var(--rr-line); background: var(--rr-fill); }
+.ztp-rr .step-doc-raw { position: sticky; top: 0; float: right; margin-left: 8px; z-index: 1;
+  font-size: 10px; padding: 1px 7px; opacity: .75; }
+.ztp-rr .step-doc-raw:hover { opacity: 1; }
+.ztp-rr .md-raw { margin: 0; white-space: pre-wrap; word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* The rendered report. Sized DOWN from the widget's ramp, not up: this is a
+   document embedded in a row of a table, and a report whose h1 outshouts the
+   run header above it reads as a different page having opened. */
+.ztp-rr .md-body > :first-child { margin-top: 0; }
+.ztp-rr .md-body > :last-child { margin-bottom: 0; }
+.ztp-rr .md-body p { margin: 0 0 8px; }
+.ztp-rr .md-body h4, .ztp-rr .md-body h5, .ztp-rr .md-body h6 {
+  margin: 12px 0 6px; font-weight: 700; line-height: 1.3; color: inherit; }
+.ztp-rr .md-body .md-h1 { font-size: var(--rr-t-body); border-bottom: 1px solid var(--rr-line); padding-bottom: 3px; }
+.ztp-rr .md-body .md-h2 { font-size: var(--rr-t-micro); text-transform: uppercase; letter-spacing: .05em; opacity: .8; }
+.ztp-rr .md-body .md-h3, .ztp-rr .md-body .md-h4,
+.ztp-rr .md-body .md-h5, .ztp-rr .md-body .md-h6 { font-size: var(--rr-t-micro); }
+.ztp-rr .md-body ul.md-list { margin: 0 0 8px; padding-left: 18px; }
+.ztp-rr .md-body ul.md-list li { margin: 2px 0; }
+.ztp-rr .md-body hr.md-hr { border: 0; border-top: 1px solid var(--rr-line); margin: 10px 0; }
+.ztp-rr .md-body code.md-code-inline { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: rgba(128,128,128,.16); border-radius: 3px; padding: 0 4px; }
+/* A fenced block is usually raw device output, so it keeps its own line
+   breaks and scrolls sideways rather than wrapping CLI into nonsense. */
+.ztp-rr .md-body pre.md-code { margin: 0 0 8px; padding: 7px 9px; border-radius: 5px;
+  border: 1px solid var(--rr-line); background: rgba(128,128,128,.09);
+  overflow-x: auto; white-space: pre; }
+.ztp-rr .md-body pre.md-code code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.ztp-rr .md-body table.md-table { border-collapse: collapse; margin: 0 0 8px; width: auto; max-width: 100%; }
+.ztp-rr .md-body table.md-table th, .ztp-rr .md-body table.md-table td {
+  border: 1px solid var(--rr-line); padding: 3px 8px; text-align: left; vertical-align: top;
+  font-variant-numeric: tabular-nums; }
+.ztp-rr .md-body table.md-table th { background: rgba(128,128,128,.12); font-weight: 600;
+  text-transform: uppercase; font-size: 10px; letter-spacing: .04em; }
 .ztp-rr table.rr-steps .st-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
 /* A cell you can click to filter by it. Styled as text, not as a button:
    a table of forty buttons reads as a toolbar. */
@@ -871,14 +903,24 @@
                        a failed fetch. -->
                   <div class="ph-state" data-ng-if="stepDocStatus(st) === 'empty'"
                        data-testid="rr-step-doc-empty">This step produced no report.</div>
-                  <!-- Rendered as PRE TEXT, never as HTML. outputMarkdown is
-                       produced by whatever automation the run happened to
-                       carry, and interpolating that into the dashboard's own
-                       DOM would let a step's output script the page it is
-                       being read on. A widget has no business doing that with
-                       a field it did not write. -->
-                  <pre class="step-doc" data-ng-if="stepDocStatus(st) === 'ok'"
-                       data-testid="rr-step-doc">{{ stepDocOf(st) }}</pre>
+                  <!-- RENDERED, but never trusted. outputMarkdown is produced
+                       by whatever automation the run happened to carry, so it
+                       is escaped before a single tag is built and the HTML
+                       bound here is made only of markup the widget itself
+                       emitted -- see ztpReport.renderMarkdown. The rendered
+                       value is CACHED in the controller: trustAsHtml returns a
+                       new object per call, and rendering in this expression
+                       would stop the digest settling. -->
+                  <div class="step-doc" data-ng-if="stepDocStatus(st) === 'ok'"
+                       data-testid="rr-step-doc">
+                    <button class="rr-btn step-doc-raw" data-ng-click="toggleStepRaw(st, $event)"
+                            data-testid="rr-step-doc-raw">{{ isStepRaw(st) ? 'Rendered' : 'Source' }}</button>
+                    <div class="md-body" data-ng-if="!isStepRaw(st)"
+                         data-ng-bind-html="stepDocHtml(st)"
+                         data-testid="rr-step-doc-html"></div>
+                    <pre class="md-raw" data-ng-if="isStepRaw(st)"
+                         data-testid="rr-step-doc-source">{{ stepDocOf(st) }}</pre>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -1072,8 +1114,14 @@
                             data-testid="rr-device-step-doc-retry">Retry</button>
                   </div>
                   <div class="ph-state" data-ng-if="stepDocStatus(st) === 'empty'">This step produced no report.</div>
-                  <pre class="step-doc" data-ng-if="stepDocStatus(st) === 'ok'"
-                       data-testid="rr-device-step-doc">{{ stepDocOf(st) }}</pre>
+                  <div class="step-doc" data-ng-if="stepDocStatus(st) === 'ok'"
+                       data-testid="rr-device-step-doc">
+                    <button class="rr-btn step-doc-raw" data-ng-click="toggleStepRaw(st, $event)"
+                            data-testid="rr-device-step-doc-raw">{{ isStepRaw(st) ? 'Rendered' : 'Source' }}</button>
+                    <div class="md-body" data-ng-if="!isStepRaw(st)"
+                         data-ng-bind-html="stepDocHtml(st)"></div>
+                    <pre class="md-raw" data-ng-if="isStepRaw(st)">{{ stepDocOf(st) }}</pre>
+                  </div>
                 </td>
               </tr>
             </tbody>

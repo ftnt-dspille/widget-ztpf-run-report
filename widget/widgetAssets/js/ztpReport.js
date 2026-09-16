@@ -2144,6 +2144,170 @@
                   "Status", "Exception status", "Seconds"], rows);
   };
 
+  // ======================================================================
+  // THE STEP REPORT
+  // ======================================================================
+  /** Render a step's `outputMarkdown` as HTML.
+   *
+   *  ESCAPE FIRST, THEN TRANSFORM -- that ordering is the entire security
+   *  argument, not a detail. The text is written by whatever automation the
+   *  run happened to carry, and it is being painted into the dashboard's own
+   *  DOM. Every `<` becomes `&lt;` before a single tag is produced, so the
+   *  HTML that comes out is built ONLY from markup this function emits. There
+   *  is no sanitiser to trust and nothing for a crafted report to slip
+   *  through: by the time we are matching `**bold**`, the input can no longer
+   *  contain a tag.
+   *
+   *  Deliberately small. It covers what these reports actually use, measured
+   *  across 50 live reports on two boxes: headings, bullets, bold, inline
+   *  code, fenced blocks and tables. Nothing else appeared -- no links, no
+   *  raw HTML, no blockquotes, no numbered lists.
+   *
+   *  LINKS ARE NOT RENDERED, and that is deliberate rather than unfinished.
+   *  No report used one, and an anchor is the one construct where escaping the
+   *  text is not enough on its own: the href is a separate injection surface
+   *  (a `javascript:` URL), so it would need its own scheme allow-list to be
+   *  safe. A link that renders as its literal source is a readable
+   *  non-event; a link that runs something is not. */
+  function mdEscape(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+  R.mdEscape = mdEscape;
+
+  // A sentinel for parked code spans, built around a RAW "<".
+  //
+  // The input is escaped before this runs, so escaped text cannot contain a
+  // raw "<" -- which makes this token one a report is structurally incapable
+  // of forging. A plain-text sentinel is forgeable, and that is not
+  // theoretical: a report containing the literal placeholder had its text
+  // replaced by a different span's contents. The only other raw "<" in flight
+  // is the markup this function emits itself, and none of it matches.
+  var MD_SLOT = "<mdcode";
+
+  /** Inline spans, on ALREADY-ESCAPED text. Code is parked first: a backtick
+   *  span is literal by definition, so `**` inside one must not become bold. */
+  function mdInline(text) {
+    var out = mdEscape(text);
+    var code = [];
+    out = out.replace(/`([^`]+)`/g, function (_, c) {
+      code.push(c);
+      return MD_SLOT + (code.length - 1) + ">";
+    });
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/<mdcode(\d+)>/g, function (m, i) {
+      var hit = code[Number(i)];
+      return hit === undefined ? m
+        : '<code class="md-code-inline">' + hit + "</code>";
+    });
+    return out;
+  }
+  R.mdInline = mdInline;
+
+  var MD_ROW = /^\s*\|(.*)\|\s*$/;
+  // A separator row is what turns two pipe-lines into a TABLE rather than two
+  // lines that merely contain pipes -- which matters here, because these
+  // reports are full of CLI output carrying them.
+  var MD_SEP = /^\s*\|[\s:|-]*-[\s:|-]*\|\s*$/;
+
+  function mdCells(line) {
+    var m = MD_ROW.exec(line);
+    return (m ? m[1] : line).split("|").map(function (c) { return c.trim(); });
+  }
+
+  function renderMarkdown(src) {
+    if (src == null || src === "") return "";
+    var lines = String(src).replace(/\r\n?/g, "\n").split("\n");
+    var out = [], i = 0, para = [];
+
+    function flushPara() {
+      if (!para.length) return;
+      // Single newlines are meaningful in these reports -- they are mostly
+      // device output -- so they survive as <br> rather than being collapsed
+      // the way a prose renderer would.
+      out.push("<p>" + para.map(mdInline).join("<br>") + "</p>");
+      para = [];
+    }
+
+    while (i < lines.length) {
+      var line = lines[i];
+
+      if (/^\s*```+\s*[A-Za-z0-9_+-]*\s*$/.test(line)) {
+        flushPara();
+        var body = [];
+        i += 1;
+        while (i < lines.length && !/^\s*```+\s*$/.test(lines[i])) {
+          body.push(lines[i]); i += 1;
+        }
+        i += 1;   // the closing fence, or the end of input
+        out.push('<pre class="md-code"><code>' + mdEscape(body.join("\n")) +
+                 "</code></pre>");
+        continue;
+      }
+
+      if (MD_ROW.test(line) && i + 1 < lines.length && MD_SEP.test(lines[i + 1])) {
+        flushPara();
+        var head = mdCells(line);
+        i += 2;
+        var rows = [];
+        while (i < lines.length && MD_ROW.test(lines[i]) && !MD_SEP.test(lines[i])) {
+          rows.push(mdCells(lines[i])); i += 1;
+        }
+        var t = ['<table class="md-table"><thead><tr>'];
+        head.forEach(function (h) { t.push("<th>" + mdInline(h) + "</th>"); });
+        t.push("</tr></thead><tbody>");
+        rows.forEach(function (r) {
+          t.push("<tr>");
+          // Padded to the header width: a short row must not silently shift
+          // the columns of the row under it.
+          for (var c = 0; c < head.length; c++) {
+            t.push("<td>" + mdInline(r[c] == null ? "" : r[c]) + "</td>");
+          }
+          t.push("</tr>");
+        });
+        t.push("</tbody></table>");
+        out.push(t.join(""));
+        continue;
+      }
+
+      var h = /^\s*(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+      if (h) {
+        flushPara();
+        // h4-h6: this is a fragment inside a dashboard, not a page of its own,
+        // so it must not open at h1 and break the host document's outline.
+        var lvl = Math.min(6, 3 + h[1].length);
+        out.push("<h" + lvl + ' class="md-h' + h[1].length + '">' +
+                 mdInline(h[2]) + "</h" + lvl + ">");
+        i += 1;
+        continue;
+      }
+
+      if (/^\s*[-*+]\s+/.test(line)) {
+        flushPara();
+        var items = [];
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          items.push(lines[i].replace(/^\s*[-*+]\s+/, "")); i += 1;
+        }
+        out.push('<ul class="md-list">' + items.map(function (x) {
+          return "<li>" + mdInline(x) + "</li>";
+        }).join("") + "</ul>");
+        continue;
+      }
+
+      if (/^\s*([-*_])\s*(\1\s*){2,}$/.test(line)) {
+        flushPara(); out.push('<hr class="md-hr">'); i += 1; continue;
+      }
+
+      if (!line.trim()) { flushPara(); i += 1; continue; }
+      para.push(line);
+      i += 1;
+    }
+    flushPara();
+    return out.join("");
+  }
+  R.renderMarkdown = renderMarkdown;
+
   if (typeof module !== "undefined" && module.exports) module.exports = R;
   root.ztpReport = R;
 })(typeof window !== "undefined" ? window : globalThis);

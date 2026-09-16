@@ -1496,3 +1496,127 @@ describe("a device's step list is the run's, minus the device column", () => {
     expect(R.deviceStepRows(rows, "FG9")).toEqual([]);
   });
 });
+
+// ===========================================================================
+// The step report renderer. outputMarkdown is written by whatever automation
+// the run carried and is painted into the dashboard's own DOM, so the
+// escaping guarantee is the load-bearing test here -- the formatting is the
+// easy half.
+// ===========================================================================
+describe("the step report renders as markdown", () => {
+  // Everything this is allowed to emit. Anything else in the output means a
+  // report got a tag into the page.
+  const ALLOWED = ["p", "br", "strong", "code", "pre", "ul", "li", "table",
+                   "thead", "tbody", "tr", "th", "td", "hr", "h4", "h5", "h6"];
+  const tagsIn = (html) => (html.match(/<\/?([a-zA-Z][\w-]*)/g) || [])
+    .map((t) => t.replace(/<\/?/, "").toLowerCase());
+  const leaks = (src) => tagsIn(R.renderMarkdown(src))
+    .filter((t) => ALLOWED.indexOf(t) === -1);
+
+  test("headings become headings, below h1", () => {
+    // h4-h6: a fragment inside a dashboard must not open at h1 and break the
+    // host document's outline.
+    expect(R.renderMarkdown("# Device Report")).toBe(
+      '<h4 class="md-h1">Device Report</h4>');
+    expect(R.renderMarkdown("## Summary")).toBe('<h5 class="md-h2">Summary</h5>');
+  });
+
+  test("bold and inline code render", () => {
+    expect(R.renderMarkdown("**Forticare**: `registered`")).toBe(
+      '<p><strong>Forticare</strong>: <code class="md-code-inline">registered</code></p>');
+  });
+
+  test("asterisks INSIDE a code span stay literal", () => {
+    // A backtick span is literal by definition; bolding through one would
+    // rewrite the device output it is quoting.
+    expect(R.renderMarkdown("`a**b**c`")).toContain("a**b**c");
+    expect(R.renderMarkdown("`a**b**c`")).not.toContain("<strong>");
+  });
+
+  test("a bullet list becomes a list", () => {
+    const html = R.renderMarkdown(" - one\n - two");
+    expect(html).toBe('<ul class="md-list"><li>one</li><li>two</li></ul>');
+  });
+
+  test("a fenced block keeps its own line breaks", () => {
+    const html = R.renderMarkdown("```\nset ip 1.1.1.1\nnext\n```");
+    expect(html).toBe('<pre class="md-code"><code>set ip 1.1.1.1\nnext</code></pre>');
+  });
+
+  test("an unclosed fence still terminates", () => {
+    // A truncated report must not swallow the rest of the document or hang.
+    expect(R.renderMarkdown("```\nabc")).toBe(
+      '<pre class="md-code"><code>abc</code></pre>');
+  });
+
+  test("a table with a separator row becomes a table", () => {
+    const html = R.renderMarkdown("| Total | Added |\n| --- | --- |\n| 0 | 8 |");
+    expect(html).toContain("<table");
+    expect(html).toContain("<th>Total</th>");
+    expect(html).toContain("<td>8</td>");
+  });
+
+  test("pipes WITHOUT a separator row stay text", () => {
+    // These reports are full of CLI output carrying pipes; a grep line is not
+    // a table, and turning one into a table destroys the output it quotes.
+    const html = R.renderMarkdown("| show interface | grep -f SingleLo |");
+    expect(html).not.toContain("<table");
+    expect(html).toContain("grep -f SingleLo");
+  });
+
+  test("a short row is padded rather than shifting the columns under it", () => {
+    const html = R.renderMarkdown("| a | b | c |\n| --- | --- | --- |\n| 1 |");
+    const body = html.split("<tbody>")[1];
+    expect((body.match(/<td>/g) || []).length).toBe(3);
+  });
+
+  test("an empty report renders as nothing at all", () => {
+    expect(R.renderMarkdown("")).toBe("");
+    expect(R.renderMarkdown(null)).toBe("");
+    expect(R.renderMarkdown(undefined)).toBe("");
+  });
+
+  // ---- the guarantee ------------------------------------------------------
+  test("HTML in a report is TEXT, never markup", () => {
+    const html = R.renderMarkdown("<img src=x onerror=alert(1)>");
+    expect(html).toContain("&lt;img");
+    expect(html).not.toContain("<img");
+    expect(leaks("<img src=x onerror=alert(1)>")).toEqual([]);
+  });
+
+  test("no construct lets a tag through -- script, svg, table cell, code, heading", () => {
+    [
+      "<img src=x onerror=alert(1)>",
+      "**<script>alert(1)</script>**",
+      "`<b>x</b>`",
+      "| a | <script>y</script> |\n| --- | --- |\n| 1 | <i>2</i> |",
+      "```\n<script>alert(1)</script>\n```",
+      "# <svg onload=alert(1)>",
+      " - <iframe src=//evil>"
+    ].forEach((probe) => {
+      expect(leaks(probe)).toEqual([]);
+    });
+  });
+
+  test("a link is rendered as its own source, not as an anchor", () => {
+    // Deliberate: the href is a separate injection surface (javascript:), so
+    // anchors would need a scheme allow-list. No live report used one.
+    const html = R.renderMarkdown("[click](javascript:alert(1))");
+    expect(html).not.toContain("<a");
+    expect(html).toContain("javascript:alert(1)");
+  });
+
+  test("a report cannot forge the code-span sentinel", () => {
+    // The placeholder is matched as a whole token and bounded by the array it
+    // came from, so literal sentinel text in a report stays literal.
+    const html = R.renderMarkdown("<mdcode0> and `real`");
+    // The sentinel carries a RAW "<", which escaped input cannot contain --
+    // so the forged one arrives as &lt;mdcode0&gt; and stays text.
+    expect(html).toContain("&lt;mdcode0&gt;");
+    expect(html).toContain('<code class="md-code-inline">real</code>');
+  });
+
+  test("ampersands and quotes survive as themselves", () => {
+    expect(R.renderMarkdown('a & b "c"')).toBe('<p>a &amp; b &quot;c&quot;</p>');
+  });
+});

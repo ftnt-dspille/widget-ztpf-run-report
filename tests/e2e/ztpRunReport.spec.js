@@ -36,6 +36,28 @@ const memberOf = (o) => (o && o['hydra:member']) || [];
 // One named step is made to produce NO report, so "this step produced no
 // report" stays distinguishable from a failed fetch in an actual browser.
 const STEP_WITH_NO_REPORT = 'Diff running config';
+// A report carrying the constructs the live ones actually use -- heading,
+// bold, inline code, a table and a fenced block -- plus a tag, so the browser
+// proves both that markdown becomes DOM and that HTML in a report does not.
+const MD_REPORT = (name, uuid) => [
+  '# ' + name,
+  '',
+  'Rendered report for ' + uuid + ' with **bold** and `inline code`.',
+  '',
+  '## Summary',
+  '| Metric | Count |',
+  '| --- | --- |',
+  '| Lines | 119 |',
+  '',
+  '- first bullet',
+  '- second bullet',
+  '',
+  '```',
+  'set ip 10.255.255.1 255.255.255.255',
+  '```',
+  '',
+  '<img src=x onerror=alert(1)>'
+].join('\n');
 const relName = (r) => (Array.isArray(r) ? (r[0] || {}).name : (r || {}).name) || '';
 const statusOf = (s) => (s.queueStatus && s.queueStatus.itemValue) || s.queueStatus || '';
 
@@ -218,7 +240,7 @@ test.describe('ztpRunReport', () => {
           // document per step, which is exactly why it is never fetched with
           // the list. Synthesised here, per-step, so "empty" stays testable.
           outputMarkdown: rec.name === STEP_WITH_NO_REPORT ? ''
-            : '# ' + (rec.name || 'Step') + '\n\nRendered report for ' + byUuid.value + '.'
+            : MD_REPORT(rec.name || 'Step', byUuid.value)
         }], 'hydra:totalItems': 1 }));
       }
       const byDevice = (body.filters || []).filter((f) => f.field === 'ztpfDevices.name')[0];
@@ -465,6 +487,61 @@ test.describe('ztpRunReport', () => {
     await expect(run.getByTestId('rr-step-doc').first()).toContainText('Rendered report');
     expect(stepReads).toHaveLength(1);
     expect(stepReads[0].__selectFields).toContain('outputMarkdown');
+  });
+
+  test('the report renders as markdown, not as its source', async ({ page }) => {
+    await mount(page, {});
+    const run = page.getByTestId('rr-run').first();
+    await openRun(run);
+    const step = run.getByTestId('rr-step').first();
+    await step.getByTestId('rr-step-toggle').click();
+    const doc = run.getByTestId('rr-step-doc').first();
+    await expect(doc).toBeVisible();
+    const body = doc.getByTestId('rr-step-doc-html');
+    // Real DOM, not a wall of # and **.
+    await expect(body.locator('h4')).toBeVisible();
+    await expect(body.locator('strong')).toHaveText('bold');
+    await expect(body.locator('code.md-code-inline').first()).toHaveText('inline code');
+    await expect(body.locator('table.md-table th').first()).toHaveText('Metric');
+    await expect(body.locator('table.md-table td').nth(1)).toHaveText('119');
+    await expect(body.locator('ul.md-list li')).toHaveCount(2);
+    await expect(body.locator('pre.md-code')).toContainText('set ip 10.255.255.1');
+    await expect(doc).not.toContainText('**bold**');
+  });
+
+  test('HTML inside a report is shown as text, never added to the page', async ({ page }) => {
+    // The report is written by whatever automation the run carried and is
+    // painted into the dashboard's own DOM. This is the guarantee.
+    const dialogs = [];
+    page.on('dialog', (d) => { dialogs.push(d.message()); d.dismiss(); });
+    await mount(page, {});
+    const run = page.getByTestId('rr-run').first();
+    await openRun(run);
+    const step = run.getByTestId('rr-step').first();
+    await step.getByTestId('rr-step-toggle').click();
+    const body = run.getByTestId('rr-step-doc-html');
+    await expect(body).toBeVisible();
+    // The img never became an element...
+    await expect(body.locator('img')).toHaveCount(0);
+    // ...and its source is on screen as text.
+    await expect(body).toContainText('<img src=x onerror=alert(1)>');
+    expect(dialogs).toEqual([]);
+  });
+
+  test('Source shows the raw markdown, and back again', async ({ page }) => {
+    // A renderer that silently drops a construct it does not handle is
+    // otherwise indistinguishable from a report that never contained it.
+    await mount(page, {});
+    const run = page.getByTestId('rr-run').first();
+    await openRun(run);
+    const step = run.getByTestId('rr-step').first();
+    await step.getByTestId('rr-step-toggle').click();
+    const doc = run.getByTestId('rr-step-doc').first();
+    await doc.getByTestId('rr-step-doc-raw').click();
+    await expect(doc.getByTestId('rr-step-doc-source')).toContainText('**bold**');
+    await expect(doc.getByTestId('rr-step-doc-html')).toHaveCount(0);
+    await doc.getByTestId('rr-step-doc-raw').click();
+    await expect(doc.getByTestId('rr-step-doc-html')).toBeVisible();
   });
 
   test('a step that produced no report says so instead of spinning', async ({ page }) => {

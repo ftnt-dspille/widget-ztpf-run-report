@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1019DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1020DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1019DevCtrl", ztpRunReport1019DevCtrl);
+    .controller("ztpRunReport1020DevCtrl", ztpRunReport1020DevCtrl);
 
-  ztpRunReport1019DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
+  ztpRunReport1020DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce"];
 
-  function ztpRunReport1019DevCtrl($scope, config, $http, $window, $timeout, $q) {
+  function ztpRunReport1020DevCtrl($scope, config, $http, $window, $timeout, $q, $sce) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -189,6 +189,14 @@
     $scope.stepDoc = {};             // step uuid -> markdown text
     $scope.stepDocState = {};        // step uuid -> "loading" | "error" | "ok" | "empty"
     $scope.stepDocError = {};        // step uuid -> message
+    // The RENDERED report, as a trusted-HTML value. CACHED, and that is not an
+    // optimisation: $sce.trustAsHtml returns a NEW wrapper object every call,
+    // so rendering inside the template expression hands ng-bind-html a
+    // different value on every digest and the digest never settles
+    // ($rootScope:infdig -- a page that renders its text and then silently
+    // stops applying ng-class).
+    $scope.stepDocHtml_ = {};        // step uuid -> $sce trusted html
+    $scope.stepDocRaw = {};          // step uuid -> bool, show the source
 
     // ---- surviving a dashboard refresh -----------------------------------
     /** The FortiSOAR dashboard has an auto-refresh of its own
@@ -237,7 +245,7 @@
       "facet", "vocab", "facetOpen", "facetsShown", "runs", "runsView", "summary",
       "verdictLine", "stepRows", "stepState", "stepError",
       "deviceGrid", "openDeviceRow", "deviceStepIndex", "layout",
-      "openStep", "stepDoc", "stepDocState"];
+      "openStep", "stepDoc", "stepDocState", "stepDocHtml_", "stepDocRaw"];
 
     function snapshot() {
       var box = { at: Date.now(), data: {} };
@@ -521,6 +529,11 @@
       fetchStepDoc(id).then(function (rec) {
         var text = (rec && rec.outputMarkdown) || "";
         $scope.stepDoc[id] = text;
+        // Rendered ONCE, here, not per digest. R.renderMarkdown escapes the
+        // report before it builds a single tag, so the HTML it returns is made
+        // only of markup the widget itself emitted -- which is what makes
+        // trusting it honest rather than a shrug.
+        $scope.stepDocHtml_[id] = text ? $sce.trustAsHtml(R.renderMarkdown(text)) : null;
         // An empty report is a real answer -- plenty of steps produce none --
         // and it has to read differently from a failed fetch. A spinner that
         // resolves to nothing at all is indistinguishable from a broken one.
@@ -545,6 +558,18 @@
       snapshot();
     };
     $scope.stepDocOf = function (s) { return $scope.stepDoc[s && s.uuid] || ""; };
+    /** The rendered report. Returns the CACHED trusted value -- see the note
+     *  on stepDocHtml_ for why this must never render in the expression. */
+    $scope.stepDocHtml = function (s) { return $scope.stepDocHtml_[s && s.uuid] || null; };
+    // Raw markdown stays one click away. A renderer that quietly drops a
+    // construct it does not handle is otherwise indistinguishable from a
+    // report that never contained it.
+    $scope.isStepRaw = function (s) { return !!(s && $scope.stepDocRaw[s.uuid]); };
+    $scope.toggleStepRaw = function (s, $event) {
+      if ($event) $event.stopPropagation();
+      if (!s || !s.uuid) return;
+      $scope.stepDocRaw[s.uuid] = !$scope.stepDocRaw[s.uuid];
+    };
     $scope.stepDocStatus = function (s) { return $scope.stepDocState[s && s.uuid]; };
     $scope.stepDocMessage = function (s) { return $scope.stepDocError[s && s.uuid]; };
     $scope.retryStepDoc = function (s, $event) {
