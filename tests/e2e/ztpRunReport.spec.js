@@ -141,6 +141,17 @@ test.describe('ztpRunReport', () => {
     return mount(page, Object.assign({ layout: 'answer' }, config || {}));
   }
 
+  // The six filter axes are behind a Filters toggle -- they are the widest
+  // thing on the page and most sessions narrow once, so the panel is shut on
+  // arrival. Any spec that asserts ON an axis has to open it first.
+  async function openFilters(page) {
+    const panel = page.getByTestId('rr-facets');
+    if (await panel.count() && await panel.isVisible()) return panel;
+    await page.getByTestId('rr-filter-toggle').click();
+    await expect(panel).toBeVisible();
+    return panel;
+  }
+
   async function mount(page, config) {
     const json = (body) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     // Order matters: the steps route is registered first because
@@ -702,6 +713,7 @@ test.describe('ztpRunReport', () => {
     // Tags are how this fleet is organised, so they have to be legible on the
     // run row itself -- not one level down, and not only in a filter panel.
     await mount(page, { __tags: true, range: 'all', autoExpandGroups: 0 });
+    await openFilters(page);
 
     const axis = page.getByTestId('rr-facet-tag');
     await expect(axis).toBeVisible();
@@ -720,6 +732,49 @@ test.describe('ztpRunReport', () => {
     await expect(page.getByTestId('rr-run')).toHaveCount(runsBefore);
   });
 
+  test('the filter panel is shut on arrival, and the toggle says so', async ({ page }) => {
+    // The six axes cost a couple of hundred pixels above the list. The whole
+    // point of the toggle is that the run list starts higher up the tile.
+    await mount(page, { range: 'all' });
+    await expect(page.getByTestId('rr-facets')).toHaveCount(0);
+
+    const toggle = page.getByTestId('rr-filter-toggle');
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    // The list sits where the panel would otherwise have pushed it.
+    const shutTop = (await page.getByTestId('rr-run').first().boundingBox()).y;
+    await toggle.click();
+    await expect(page.getByTestId('rr-facets')).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const openTop = (await page.getByTestId('rr-run').first().boundingBox()).y;
+    expect(openTop).toBeGreaterThan(shutTop);
+
+    await toggle.click();
+    await expect(page.getByTestId('rr-facets')).toHaveCount(0);
+  });
+
+  test('a shut panel still declares how many filters are active', async ({ page }) => {
+    // The one state a filter panel must never reach is narrowing the list
+    // invisibly. Closing the panel over an active axis has to keep saying so.
+    await mount(page, { range: 'all' });
+    const toggle = page.getByTestId('rr-filter-toggle');
+    await expect(toggle).not.toContainText(/\d/);
+
+    await openFilters(page);
+    await page.getByTestId('rr-facet-status')
+      .getByRole('button', { name: /^Fail/ }).first().click();
+    await expect(toggle).toContainText('1');
+
+    const narrowed = await page.getByTestId('rr-run').count();
+    await toggle.click();                       // shut it over the live filter
+    await expect(page.getByTestId('rr-facets')).toHaveCount(0);
+    await expect(toggle).toContainText('1');    // the count survives the close
+    await expect(page.getByTestId('rr-run')).toHaveCount(narrowed);
+    // and the escape hatch is still on screen without reopening the panel
+    await expect(page.getByTestId('rr-clear')).toBeVisible();
+  });
+
   test('an axis with no values stays away entirely', async ({ page }) => {
     // An empty band above the list is worse than no band, and a chip that
     // selects nothing is worse than an absent chip.
@@ -735,6 +790,7 @@ test.describe('ztpRunReport', () => {
     // It is not a seventh chip: it is the question the other six are asked
     // about. Everything below is derived from the run groups inside it.
     await mount(page, { range: 'all' });
+    await openFilters(page);
     const scale = page.getByTestId('rr-range');
     await expect(scale).toBeVisible();
     await expect(scale).toContainText('Time scale');
@@ -745,6 +801,7 @@ test.describe('ztpRunReport', () => {
 
   test('every axis offers only what the current time scale contains', async ({ page }) => {
     await mount(page, { range: 'all' });
+    await openFilters(page);
     for (const axis of ['group', 'device', 'action', 'status', 'exception']) {
       await expect(page.getByTestId('rr-facet-' + axis)).toBeVisible();
     }
@@ -755,6 +812,7 @@ test.describe('ztpRunReport', () => {
 
   test('a facet chip narrows the list and the summary together', async ({ page }) => {
     await mount(page, { range: 'all' });
+    await openFilters(page);
     await expect(page.getByTestId('kpi-steps')).toContainText('30');
     await page.getByTestId('rr-facet-status')
       .getByRole('button', { name: /^Fail/ }).first().click();

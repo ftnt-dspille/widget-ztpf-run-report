@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1016DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1017DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1016DevCtrl", ztpRunReport1016DevCtrl);
+    .controller("ztpRunReport1017DevCtrl", ztpRunReport1017DevCtrl);
 
-  ztpRunReport1016DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
+  ztpRunReport1017DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
 
-  function ztpRunReport1016DevCtrl($scope, config, $http, $window, $timeout, $q) {
+  function ztpRunReport1017DevCtrl($scope, config, $http, $window, $timeout, $q) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -207,7 +207,7 @@
       "tagVocab", "truncated", "generatedAt", "selected",
       "openGroup", "openDevice", "phases", "phaseState", "phaseError",
       "verdictFilter", "tagFilter", "filter", "range",
-      "facet", "vocab", "facetOpen", "runs", "runsView", "summary",
+      "facet", "vocab", "facetOpen", "facetsShown", "runs", "runsView", "summary",
       "verdictLine", "stepRows", "stepState", "stepError"];
 
     function snapshot() {
@@ -731,6 +731,22 @@
     };
     $scope.facetExpand = function (axis) {
       $scope.facetOpen[axis] = !$scope.facetOpen[axis];
+    };
+
+    /** The six axes are hidden behind a Filters toggle. They are the widest
+     *  thing on the page -- six rows of wrapping chips push the run list a
+     *  couple of hundred pixels down the dashboard tile, and most sessions
+     *  narrow once and then read the list. So the panel opens on demand.
+     *
+     *  The toggle carries the number of ACTIVE selections across every axis,
+     *  because a closed panel hiding an active filter is the same unseeable
+     *  state that facetShown() already refuses to create within an axis. The
+     *  count, and the Clear filters button beside it, are how a filtered list
+     *  still explains itself while the panel is shut. */
+    $scope.facetsShown = false;
+    $scope.toggleFacets = function () { $scope.facetsShown = !$scope.facetsShown; };
+    $scope.facetTotal = function () {
+      return FACET_IDS.reduce(function (n, id) { return n + $scope.facetCount(id); }, 0);
     };
 
     // ---- tag filter ------------------------------------------------------

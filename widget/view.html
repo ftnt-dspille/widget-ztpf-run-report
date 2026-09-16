@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.16/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.17/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -256,6 +256,13 @@
    label out of alignment, which is what makes six stacked axes scannable
    rather than one long ribbon of chips. */
 .ztp-rr .rr-facets { border: 1px solid var(--rr-line); border-radius: 6px; padding: 4px 8px; margin: 0 0 10px; }
+/* The Filters toggle sits with the search box and reads as one control with
+   it. `.on` covers BOTH an open panel and a shut one that is still filtering,
+   so the button never looks idle while it is hiding active axes. */
+.ztp-rr .rr-filter-toggle { display: inline-flex; align-items: center; gap: 5px; }
+.ztp-rr .rr-filter-toggle .rr-funnel { flex: 0 0 auto; opacity: .85; }
+.ztp-rr .rr-filter-toggle.on { border-color: var(--rr-accent); color: var(--rr-accent); }
+.ztp-rr .rr-filter-toggle.on .rr-funnel { opacity: 1; }
 .ztp-rr .rr-facet { display: flex; gap: 8px; align-items: baseline; padding: 5px 0; }
 .ztp-rr .rr-facet + .rr-facet { border-top: 1px solid var(--rr-line); }
 .ztp-rr .rr-facet .fc-label { flex: 0 0 116px; font-size: var(--rr-t-micro); text-transform: uppercase;
@@ -599,6 +606,21 @@
     <div class="rr-controls">
       <input class="rr-search" type="text" placeholder="Search runs, devices, actions, steps..."
              data-ng-model="filter.q" data-testid="rr-search">
+      <!-- The filter panel is the widest thing on this page, so it opens on
+           demand. The badge is load-bearing: a shut panel must still say how
+           many axes are narrowing the list under it. -->
+      <button class="rr-btn rr-filter-toggle" data-ng-if="isLayout('groups')"
+              data-ng-class="{on: facetsShown || facetTotal()}"
+              data-ng-click="toggleFacets()"
+              data-ng-attr-title="{{ facetsShown ? 'Hide filters' : 'Show filters' }}"
+              aria-label="Filters"
+              data-ng-attr-aria-expanded="{{ !!facetsShown }}"
+              aria-controls="rr-facets-panel"
+              data-testid="rr-filter-toggle">
+        <svg class="rr-funnel" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true" focusable="false">
+          <path d="M1.5 2.5h13L9.5 8.4v4.3l-3 1.8V8.4z" fill="currentColor"></path>
+        </svg>Filters<span class="fc-n" data-ng-if="facetTotal()">{{ facetTotal() }}</span>
+      </button>
       <!-- VERDICTS is a scope constant, NOT an inline array literal. An inline literal
            here builds a NEW array on every digest, ng-repeat sees a changed
            collection every time, and the digest never settles ($rootScope:infdig
@@ -639,7 +661,7 @@
          active axis at once -- see ztpReport.filterRunGroups for why testing
          the axes independently would keep runs whose step list then comes up
          empty. -->
-    <div class="rr-facets" data-ng-if="isLayout('groups')" data-testid="rr-facets">
+    <div class="rr-facets" id="rr-facets-panel" data-ng-if="isLayout('groups') && facetsShown" data-testid="rr-facets">
       <div class="rr-facet" data-ng-repeat="f in FACETS track by f.id"
            data-ng-if="vocab[f.id].length" data-testid="rr-facet-{{f.id}}">
         <span class="fc-label" title="{{ f.hint }}">{{ f.label }}</span>

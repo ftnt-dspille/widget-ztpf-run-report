@@ -25,7 +25,7 @@ describe("editZtpRunReport config editor", () => {
   const make = (locals, decorate) => {
     const $scope = $rootScope.$new();
     if (decorate) decorate($scope);
-    $controller("editZtpRunReport1016DevCtrl",
+    $controller("editZtpRunReport1017DevCtrl",
       Object.assign({ $scope, $uibModalInstance: null, config: {} }, locals));
     return $scope;
   };
@@ -52,7 +52,7 @@ describe("editZtpRunReport config editor", () => {
     const parent = $rootScope.$new();
     parent.closeSettings = closeSettings;
     const $scope = parent.$new();
-    $controller("editZtpRunReport1016DevCtrl",
+    $controller("editZtpRunReport1017DevCtrl",
       { $scope, $uibModalInstance: null, config: {} });
     expect($scope.save()).toBe(true);
     expect(closeSettings).toHaveBeenCalled();
