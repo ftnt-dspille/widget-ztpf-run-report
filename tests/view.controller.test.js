@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1011DevCtrl";
+const CTRL_NAME = "ztpRunReport1016DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -64,6 +64,37 @@ const AGG = [
 // Only failed steps come back as records.
 const FAILS = STEPS.filter((s) => s.queueStatus.itemValue === "Fail");
 
+// The FACT CUBE: the aggregate every filter chip, every summary tile and
+// every run bar is folded out of. One row per distinct
+//   (run, device, action, queueStatus, outputStatus)
+// with a step count and a time. Note `exception` is outputStatus -- whether
+// the step's OUTPUT was clean -- and is NOT the same axis as `status`, which
+// is whether the step ran. A step can be Complete with exceptions found.
+const FACTS = [
+  { grp: "rg-2", device: "FG1", action: "Get Port Details", status: "Complete",
+    exception: "OK", secs: 10, n: 1 },
+  { grp: "rg-2", device: "FG2", action: "Upgrade Firmware", status: "Fail",
+    exception: "Exceptions Found", secs: 0, n: 1 }
+];
+// The per-run step aggregate, fetched when a run is expanded: the same cube
+// with the step's own name and number added, scoped to one run group.
+const GROUP_STEPS = [
+  { device: "FG1", stepNumber: 1, step: "Provision", action: "Get Port Details",
+    status: "Complete", exception: "OK", secs: 10 },
+  { device: "FG2", stepNumber: 2, step: "Get Port Details", action: "Upgrade Firmware",
+    status: "Fail", exception: "Exceptions Found", secs: 0 }
+];
+const aliases = (b) => (b.aggregates || []).map((a) => a.alias);
+
+// The widget parks its last render on `window` so a dashboard REMOUNT can
+// repaint instantly instead of flashing. That is global state living longer
+// than one controller, and jsdom shares one window across a file -- so every
+// mount here starts from a cleared cache. Without this a later `boot()` would
+// silently inherit an earlier test's render and "a cold mount fetches" would
+// pass on restored data. The remount behaviour itself is tested explicitly,
+// by NOT clearing (see "surviving a dashboard remount").
+beforeEach(() => { window.__ztpRunReportSession = {}; });
+
 function boot(config, opts) {
   opts = opts || {};
   let $scope, $httpBackend, $timeout;
@@ -87,10 +118,45 @@ function boot(config, opts) {
           if (typeof body === "function") return [opts.status || 200, body(JSON.parse(data))];
           return [opts.status || 200, body];
         });
-    reply("ztpf_device_automation_steps", (b) =>
-      b.aggregates && b.aggregates.length
-        ? hydra(opts.agg || AGG)
-        : hydra(opts.failures || FAILS, opts.failTotal));
+    // THREE distinct reads hit the step module now, all POSTs to the same URL:
+    // the aggregate, the failures-only slice, and -- lazily, on a drill-down --
+    // one device's own steps. Branch on the body the way the server does, or
+    // the phase fetch silently gets served the failure list and every phase
+    // list renders as "only the broken step ran".
+    reply("ztpf_device_automation_steps", (b) => {
+      // THREE different aggregates now hit this one URL, and they are told
+      // apart by their aliases exactly as a reader would tell them apart. A
+      // fake that served one answer to all three would hand the filter panel
+      // rows with no action or exception column and quietly prove that every
+      // facet is empty.
+      if (b.aggregates && b.aggregates.length) {
+        const a = aliases(b);
+        if (a.indexOf("stepNumber") !== -1) {
+          if (opts.groupStepStatus && opts.groupStepStatus !== 200) return hydra([]);
+          return hydra(opts.groupSteps || GROUP_STEPS);
+        }
+        if (a.indexOf("exception") !== -1) return hydra(opts.facts || FACTS);
+        return hydra(opts.agg || AGG);
+      }
+      const byDevice = (b.filters || []).filter((f) => f.field === "ztpfDevices.name")[0];
+      if (byDevice) {
+        if (opts.phaseStatus && opts.phaseStatus !== 200) return hydra([]);
+        const want = [].concat(byDevice.value);
+        const all = opts.phases || STEPS;
+        // The phase query is scoped to the RUN as well as the device, and the
+        // controller no longer re-filters what comes back -- so this fake has
+        // to apply the run filter the way the appliance does (verified live:
+        // `in` on ztpfRunGroups.name narrows, and an unknown group returns 0
+        // rows rather than everything). A fake that ignored it would serve a
+        // device's whole history and quietly prove the wrong thing.
+        const byGroup = (b.filters || []).filter((f) => f.field === "ztpfRunGroups.name")[0];
+        const wantG = byGroup ? [].concat(byGroup.value) : null;
+        return hydra(all.filter((x) =>
+          want.indexOf(x.ztpfDevices.name) !== -1 &&
+          (!wantG || wantG.indexOf((x.ztpfRunGroups || {}).name) !== -1)));
+      }
+      return hydra(opts.failures || FAILS, opts.failTotal);
+    });
     reply("ztpf_run_groups", opts.groups || hydra(GROUPS));
     reply("ztpf_devices", opts.devices || hydra(DEVICES));
     $scope = _$rootScope_.$new();
@@ -117,8 +183,13 @@ describe("ztpRunReport view controller", () => {
     // aggregate, which is truncated to $limit rows with no totalItems and no
     // flag of any kind.
     const urls = [];
-    boot({}, { urls });
-    expect(urls).toHaveLength(4);   // devices, step aggregate, failures, groups
+    // Prefetch off: this is about the shape of the four load requests, and a
+    // variable number of prefetches would make the count meaningless.
+    // autoExpandGroups defaults to 1, and an open run fetches its own step
+    // list -- so that request is part of a normal first load and is counted.
+    boot({ prefetchDevices: 0 }, { urls });
+    // devices, step aggregate, FACT cube, failures, groups, + the open run's steps
+    expect(urls).toHaveLength(6);
     urls.forEach((u) => expect(u).toMatch(/\$limit=\d+/));
   });
 
@@ -127,8 +198,8 @@ describe("ztpRunReport view controller", () => {
     // froze the browser tab. Losing the projection would look like the widget
     // simply hanging.
     const bodies = [];
-    boot({}, { bodies });
-    expect(bodies).toHaveLength(4);
+    boot({ prefetchDevices: 0 }, { bodies });
+    expect(bodies).toHaveLength(6);
     const records = bodies.filter((b) => !b.aggregates);
     expect(records).toHaveLength(3);
     records.forEach((b) => {
@@ -296,7 +367,7 @@ describe("ztpRunReport view controller", () => {
       expect(html).toContain("Get Port Details");
       expect(html).toContain("No Output Status Template");
       expect(html).toContain("FG1");
-      expect(html).toContain("Devices upgraded");
+      expect(html).toContain("Devices complete");
       expect(html).toContain("rg-2");
       // Charts must be inline SVG: the print window is a fresh document with no
       // access to this page's scripts, and FortiSOAR's CSP blocks CDN loads.
@@ -347,8 +418,12 @@ describe("ztpRunReport view controller", () => {
 describe("layouts", () => {
   // One boot() per test: angular-mocks builds a single injector per spec, and
   // a second ngModule() call in the same test throws "Injector already created".
-  test("defaults to the answer view", () => {
-    expect(boot({}).$scope.layout).toBe("answer");
+  test("defaults to the runs view", () => {
+    expect(boot({}).$scope.layout).toBe("groups");
+  });
+
+  test("config.layout pins answer as the opening view", () => {
+    expect(boot({ layout: "answer" }).$scope.layout).toBe("answer");
   });
 
   test("config.layout pins grid as the opening view", () => {
@@ -361,17 +436,17 @@ describe("layouts", () => {
 
   test("an unknown configured layout falls back rather than rendering nothing", () => {
     const { $scope } = boot({ layout: "sunburst" });
-    expect($scope.layout).toBe("answer");
-    expect($scope.isLayout("answer")).toBe(true);
+    expect($scope.layout).toBe("groups");
+    expect($scope.isLayout("groups")).toBe(true);
   });
 
   test("switching layout does not refetch or disturb the data", () => {
     const urls = [];
-    const { $scope } = boot({}, { urls });
+    const { $scope } = boot({ prefetchDevices: 0 }, { urls });
     const before = $scope.devices;
     $scope.setLayout("grid");
     expect($scope.layout).toBe("grid");
-    expect(urls).toHaveLength(4);        // still just the initial load
+    expect(urls).toHaveLength(6);        // still just the initial load
     expect($scope.devices).toBe(before); // same rows, re-read not re-fetched
   });
 
@@ -440,5 +515,1000 @@ describe("device-centric KPIs", () => {
     const { $scope } = boot({});
     expect($scope.verdictDonut.total).toBe($scope.kpi.devices);
     expect($scope.verdictSlices.reduce((a, s) => a + s.value, 0)).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// RUNS layout: run group -> device -> phase.
+// The two things worth pinning are that levels 1 and 2 cost NO extra request
+// (they are a reshape of the aggregate) and that level 3 fetches exactly once
+// per device and is scoped to the run you opened it from.
+// ---------------------------------------------------------------------------
+describe("runs layout: the group -> device hierarchy", () => {
+  test("builds the tree from the SAME four requests, no extra fetch", () => {
+    const urls = [];
+    const { $scope } = boot({ prefetchDevices: 0 }, { urls });
+    // Five for the page, plus the one open run's own step list.
+    expect(urls).toHaveLength(6);
+    expect($scope.tree).toHaveLength(1);
+    expect($scope.tree[0].name).toBe("rg-2");
+    expect($scope.tree[0].deviceRows.map((r) => r.name).sort()).toEqual(["FG1", "FG2"]);
+  });
+
+  test("a run's verdict follows its DEVICES, not its step percentage", () => {
+    const { $scope } = boot({});
+    const g = $scope.tree[0];
+    // The group record says 50% of steps are complete and reports no failure
+    // of its own -- only the device roll-up knows FG2 broke.
+    expect(g.percent).toBe(50);
+    expect(g.verdict).toBe("failed");
+    expect(g.tally.failed).toBe(1);
+    expect(g.tally.healthy).toBe(1);
+  });
+
+  test("device rows inside a run are scoped to THAT run", () => {
+    const { $scope } = boot({}, {
+      agg: [
+        { device: "FG1", grp: "rg-1", status: "Fail", secs: 0, newest: "2026-08-01 00:00:00", total: 1 },
+        { device: "FG1", grp: "rg-2", status: "Complete", secs: 9, newest: "2026-08-17 00:00:00", total: 1 }
+      ],
+      groups: hydra([
+        { name: "rg-2", uuid: "g2", totalDevices: 1, createDate: 900 },
+        { name: "rg-1", uuid: "g1", totalDevices: 1, createDate: 100 }
+      ]),
+      failures: [{ stepNumber: 1, name: "Provision", queueStatus: qs("Fail"),
+                   ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "rg-1" } }]
+    });
+    const byName = {};
+    $scope.tree.forEach((g) => { byName[g.name] = g; });
+    // The SAME device, healthy in the new run and failed in the old one. The
+    // flat table can only say one of those; the hierarchy says both.
+    expect(byName["rg-2"].deviceRows[0].verdict).toBe("healthy");
+    expect(byName["rg-1"].deviceRows[0].verdict).toBe("failed");
+    expect(byName["rg-1"].deviceRows[0].failures).toHaveLength(1);
+  });
+
+  test("opening the newest run is automatic; a run closed by hand stays closed", () => {
+    const { $scope } = boot({});
+    expect($scope.openGroup["rg-2"]).toBe(true);
+    $scope.toggleGroup($scope.tree[0]);
+    expect($scope.isGroupOpen($scope.tree[0])).toBe(false);
+  });
+
+  test("autoExpandGroups 0 leaves everything collapsed", () => {
+    const { $scope } = boot({ autoExpandGroups: 0 });
+    expect($scope.openGroup["rg-2"]).toBeUndefined();
+  });
+});
+
+describe("runs layout: lazy phase fetch", () => {
+  // Prefetch OFF throughout: these pin the on-demand path -- the request the
+  // click itself makes. The prefetch that normally warms it first has its own
+  // describe below.
+  const LAZY = { prefetchDevices: 0 };
+
+  function openDevice($scope, $httpBackend, deviceName) {
+    const g = $scope.tree[0];
+    const d = g.deviceRows.filter((r) => r.name === deviceName)[0];
+    $scope.toggleDevice(g, d);
+    $httpBackend.flush();
+    return { g, d };
+  }
+
+  test("expanding a device fetches its steps once and caches them", () => {
+    const urls = [];
+    const { $scope, $httpBackend } = boot(LAZY, { urls });
+    // Five page reads plus the open run's step list -- and nothing per DEVICE.
+    expect(urls).toHaveLength(6);
+    const { g, d } = openDevice($scope, $httpBackend, "FG1");
+    expect(urls).toHaveLength(7);
+    expect($scope.phaseStatus(g, d)).toBe("ok");
+    expect($scope.phasesFor(g, d).map((p) => p.name)).toEqual(["Provision"]);
+    // Close and reopen: served from cache, still five requests.
+    $scope.toggleDevice(g, d);
+    $scope.toggleDevice(g, d);
+    expect(urls).toHaveLength(7);
+  });
+
+  test("the phase query filters by relation with `in`, never `eq`", () => {
+    // `eq` on a relation field is SILENTLY IGNORED by the query API -- the
+    // filter does not error, it just returns the whole table. This assertion
+    // is the only thing standing between a drill-down and a 14 MB response.
+    const bodies = [];
+    const { $scope, $httpBackend } = boot(LAZY, { bodies });
+    openDevice($scope, $httpBackend, "FG1");
+    const phaseBody = bodies[bodies.length - 1];
+    const f = phaseBody.filters[0];
+    expect(f.field).toBe("ztpfDevices.name");
+    expect(f.operator).toBe("in");
+    expect(f.value).toEqual(["FG1"]);
+    expect(phaseBody.__selectFields).toContain("outputStatusMessage");
+  });
+
+  test("phases show what PASSED as well as what failed", () => {
+    const { $scope, $httpBackend } = boot(LAZY, {
+      phases: [
+        { stepNumber: 2, name: "Upgrade", queueStatus: qs("Fail"), createDate: 2,
+          outputStatusMessage: "image not found",
+          ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "rg-2" } },
+        { stepNumber: 1, name: "Provision", queueStatus: qs("Complete"), createDate: 1,
+          stepStartTimestamp: 10, stepStopTimestamp: 22,
+          ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "rg-2" } },
+        { stepNumber: 3, name: "Install config", queueStatus: qs("Queued"), createDate: 3,
+          ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "rg-2" } }
+      ]
+    });
+    const { g, d } = openDevice($scope, $httpBackend, "FG1");
+    const rows = $scope.phasesFor(g, d);
+    // Ordered by step number even though the server returned them shuffled.
+    expect(rows.map((p) => p.stepNumber)).toEqual([1, 2, 3]);
+    expect(rows[0].ok).toBe(true);
+    expect(rows[0].seconds).toBe(12);        // derived; stepTimeSeconds is null
+    expect(rows[1].bad).toBe(true);
+    expect(rows[1].message).toBe("image not found");
+    expect(rows[2].ok).toBe(false);
+    expect(rows[2].bad).toBe(false);
+  });
+
+  test("a device's steps from OTHER runs do not leak into this run's phases", () => {
+    const { $scope, $httpBackend } = boot(LAZY, {
+      phases: [
+        { stepNumber: 1, name: "This run", queueStatus: qs("Complete"), createDate: 2,
+          ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "rg-2" } },
+        { stepNumber: 1, name: "Some older run", queueStatus: qs("Fail"), createDate: 1,
+          ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "rg-OLD" } }
+      ]
+    });
+    const { g, d } = openDevice($scope, $httpBackend, "FG1");
+    expect($scope.phasesFor(g, d).map((p) => p.name)).toEqual(["This run"]);
+  });
+
+  test("a failed phase fetch is recoverable, not a dead panel", () => {
+    const { $scope, $httpBackend } = boot(LAZY);
+    const g = $scope.tree[0];
+    const d = g.deviceRows[0];
+    $httpBackend.expectPOST(/ztpf_device_automation_steps/).respond(500, "boom");
+    $scope.toggleDevice(g, d);
+    $httpBackend.flush();
+    expect($scope.phaseStatus(g, d)).toBe("error");
+    expect($scope.phaseMessage(g, d)).toMatch(/500/);
+    $scope.retryPhases(g, d);
+    $httpBackend.flush();
+    expect($scope.phaseStatus(g, d)).toBe("ok");
+  });
+
+  test("a full reload drops the phase cache", () => {
+    const { $scope, $httpBackend } = boot(LAZY);
+    const { g, d } = openDevice($scope, $httpBackend, "FG1");
+    expect($scope.phasesFor(g, d)).toHaveLength(1);
+    $scope.load();
+    $httpBackend.flush();
+    expect($scope.phaseStatus(g, d)).toBeFalsy();
+  });
+});
+
+describe("runs layout: deep links", () => {
+  test("every level links to its own record", () => {
+    const { $scope } = boot({});
+    const g = $scope.tree[0];
+    const d = g.deviceRows.filter((r) => r.name === "FG1")[0];
+    expect($scope.groupUrl(g)).toBe("/modules/view-panel/ztpf_run_groups/g2");
+    expect($scope.deviceUrl(d)).toBe("/modules/view-panel/ztpf_devices/d1");
+    expect($scope.stepUrl({ uuid: "s9" })).toBe("/modules/view-panel/ztpf_device_automation_steps/s9");
+  });
+
+  test("a row with no record id gets NO link rather than a 404", () => {
+    const { $scope } = boot({});
+    expect($scope.deviceUrl({ name: "ghost" })).toBe("");
+    expect($scope.stepUrl(null)).toBe("");
+  });
+
+  test("opening a link does not also toggle the row it sits on", () => {
+    const { $scope } = boot({});
+    const stopped = { preventDefault: jest.fn(), stopPropagation: jest.fn() };
+    $scope.openRecord("/modules/view-panel/ztpf_devices/d1", stopped);
+    expect(stopped.stopPropagation).toHaveBeenCalled();
+  });
+});
+
+describe("runs layout: filtering the hierarchy", () => {
+  test("searching a device narrows the run to that device", () => {
+    const { $scope } = boot({});
+    $scope.filter.q = "FG2";
+    $scope.$digest();
+    expect($scope.treeView).toHaveLength(1);
+    expect($scope.treeView[0].deviceRows.map((r) => r.name)).toEqual(["FG2"]);
+    // ...and does not mutate the built tree.
+    expect($scope.tree[0].deviceRows).toHaveLength(2);
+  });
+
+  test("searching the run name keeps every device in it", () => {
+    const { $scope } = boot({});
+    $scope.filter.q = "rg-2";
+    $scope.$digest();
+    expect($scope.treeView[0].deviceRows).toHaveLength(2);
+  });
+
+  test("a verdict chip narrows the devices, and drops runs left empty", () => {
+    const { $scope } = boot({});
+    $scope.toggleVerdict("failed");
+    expect($scope.treeView[0].deviceRows.map((r) => r.name)).toEqual(["FG2"]);
+    $scope.clearFilters();
+    $scope.toggleVerdict("no-data");
+    expect($scope.treeView).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The digest has to SETTLE. An ng-repeat over an expression that builds a new
+// array every cycle throws $rootScope:infdig, and an aborted digest stops
+// applying ng-class -- so the symptom is not an error anyone sees, it is every
+// verdict colour silently missing from the page. This cost a full debug cycle
+// during the runs-layout build; these pin the two shapes that caused it.
+// ---------------------------------------------------------------------------
+describe("stable references (digest safety)", () => {
+  test("the group bar is precomputed on the row, not rebuilt per digest", () => {
+    const { $scope } = boot({});
+    const g = $scope.treeView[0];
+    expect(Array.isArray(g.bar)).toBe(true);
+    expect(g.bar).toBe($scope.treeView[0].bar);
+    // Nothing the template repeats over may be a function call.
+    expect($scope.groupBar).toBeUndefined();
+  });
+
+  test("a filtered copy gets its OWN bar, describing what is on screen", () => {
+    const { $scope } = boot({});
+    const all = $scope.treeView[0].bar.length;
+    $scope.toggleVerdict("failed");
+    const narrowed = $scope.treeView[0].bar;
+    expect(narrowed.length).toBeLessThan(all);
+    expect(narrowed.map((s) => s.key)).toEqual(["failed"]);
+  });
+
+  test("phasesFor returns one shared empty array, never a fresh []", () => {
+    const { $scope } = boot({});
+    const g = $scope.tree[0];
+    const d = g.deviceRows[0];
+    expect($scope.phasesFor(g, d)).toBe($scope.phasesFor(g, d));
+  });
+
+  test("a digest over the rendered tree settles", () => {
+    const { $scope } = boot({});
+    expect(() => { $scope.$digest(); $scope.$digest(); }).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Background refresh. The bug this pins: the timer called the FOREGROUND load,
+// which set `loading` -- and `loading` blanks the body. Every tick the widget
+// flashed, every open run collapsed, and the phase list being read was thrown
+// away, all to redraw numbers that usually had not changed.
+// ---------------------------------------------------------------------------
+describe("seamless background refresh", () => {
+  test("a background refresh never sets loading, so the body is never torn down", () => {
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 });
+    const seen = [];
+    $scope.$watch("loading", (v) => seen.push(v));
+    $scope.$digest();
+    $scope.load({ background: true });
+    expect($scope.loading).toBe(false);
+    expect($scope.refreshing).toBe(true);
+    $httpBackend.flush();
+    expect($scope.refreshing).toBe(false);
+    // `loading` never went true at any point after the first load.
+    expect(seen.filter(Boolean)).toHaveLength(0);
+  });
+
+  test("the very first load DOES show the empty state -- there is nothing to keep", () => {
+    // background:true is ignored until there is a generatedAt to preserve.
+    const { $scope } = boot({ prefetchDevices: 0 });
+    expect($scope.generatedAt).toBeTruthy();
+    expect($scope.loading).toBe(false);
+  });
+
+  test("open runs and open devices survive a refresh", () => {
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 });
+    const g = $scope.tree[0];
+    const d = g.deviceRows[0];
+    $scope.toggleDevice(g, d);
+    $httpBackend.flush();
+    expect($scope.isGroupOpen(g)).toBe(true);
+    expect($scope.isDeviceOpen(g, d)).toBe(true);
+
+    $scope.load({ background: true });
+    $httpBackend.flush();
+    // Rebuilt rows are NEW objects; the open state is keyed by name, so it
+    // still resolves against them.
+    const g2 = $scope.tree[0];
+    expect(g2).not.toBe(g);
+    expect($scope.isGroupOpen(g2)).toBe(true);
+    expect($scope.isDeviceOpen(g2, g2.deviceRows[0])).toBe(true);
+  });
+
+  test("a refresh re-reads the OPEN phase lists in place, without a spinner", () => {
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 });
+    const g = $scope.tree[0];
+    const d = g.deviceRows.filter((r) => r.name === "FG1")[0];
+    $scope.toggleDevice(g, d);
+    $httpBackend.flush();
+    expect($scope.phaseStatus(g, d)).toBe("ok");
+
+    $scope.load({ background: true });
+    // Mid-flight the list is still "ok" and still rendered -- never "loading".
+    expect($scope.phaseStatus(g, d)).toBe("ok");
+    expect($scope.phasesFor(g, d).length).toBeGreaterThan(0);
+    $httpBackend.flush();
+    expect($scope.phaseStatus(g, d)).toBe("ok");
+  });
+
+  test("a CLOSED device's phases are not re-fetched by a refresh", () => {
+    const urls = [];
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 }, { urls });
+    const n = urls.length;
+    $scope.load({ background: true });
+    $httpBackend.flush();
+    // The five page reads and nothing else. The closed DEVICE is not fetched,
+    // which is the thing under test -- and neither is the open RUN's step
+    // list, because that run has finished and a finished run's steps are
+    // immutable.
+    expect(urls).toHaveLength(n + 5);
+  });
+
+  test("a refresh does not re-open a run the user closed", () => {
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 });
+    $scope.toggleGroup($scope.tree[0]);
+    expect($scope.openGroup["rg-2"]).toBe(false);
+    $scope.load({ background: true });
+    $httpBackend.flush();
+    expect($scope.openGroup["rg-2"]).toBe(false);
+  });
+
+  test("a failed refresh keeps the last good page and says so", () => {
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 });
+    const before = $scope.tree[0].name;
+    $httpBackend.expectPOST(/ztpf_devices/).respond(503, "gone");
+    $httpBackend.whenPOST(/api\/query/).respond(503, "gone");
+    $scope.load({ background: true });
+    $httpBackend.flush();
+    // The error panel would replace the whole widget; a refresh must not.
+    expect($scope.error).toBeFalsy();
+    expect($scope.refreshError).toMatch(/Refresh failed/);
+    expect($scope.tree[0].name).toBe(before);
+  });
+
+  test("the manual Refresh button takes the background path too", () => {
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 });
+    $scope.refresh();
+    expect($scope.loading).toBe(false);
+    expect($scope.refreshing).toBe(true);
+    $httpBackend.flush();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Prefetch: warm the phase lists someone is most likely to open, failures
+// first, so the first drill-down is instant.
+// ---------------------------------------------------------------------------
+// The prefetch warms the per-DEVICE phase list, which is a thing only the
+// flat layouts have: the Runs view expands a run straight to its steps, in one
+// aggregate, with no device level to warm. So these boot into `console`, which
+// is where the feature still lives -- booting them into the default layout
+// would only test that a deliberately skipped prefetch does not happen.
+describe("phase prefetch", () => {
+  test("warms the phase cache for the open run without being clicked", () => {
+    const { $scope } = boot({ layout: "console" });
+    const g = $scope.tree[0];
+    const failed = g.deviceRows.filter((r) => r.verdict === "failed")[0];
+    // No toggle, no click -- already there.
+    expect($scope.phaseStatus(g, failed)).toBe("ok");
+    expect($scope.phasesFor(g, failed).length).toBeGreaterThan(0);
+  });
+
+  test("opening a prefetched device costs no request and shows no spinner", () => {
+    const urls = [];
+    const { $scope } = boot({ layout: "console" }, { urls });
+    const n = urls.length;
+    const g = $scope.tree[0];
+    const d = g.deviceRows[0];
+    $scope.toggleDevice(g, d);
+    expect(urls).toHaveLength(n);
+    expect($scope.phaseStatus(g, d)).toBe("ok");
+  });
+
+  test("failed devices are prefetched FIRST, inside the budget", () => {
+    const bodies = [];
+    boot({ prefetchDevices: 1, layout: "console" }, { bodies });
+    const phaseReqs = bodies.filter((b) => (b.filters || [])
+      .some((f) => f.field === "ztpfDevices.name"));
+    expect(phaseReqs).toHaveLength(1);
+    // FG2 is the failing device; FG1 is clean. The one budgeted fetch is the
+    // one someone is actually going to open.
+    expect(phaseReqs[0].filters[0].value).toEqual(["FG2"]);
+  });
+
+  test("prefetchDevices 0 turns it off entirely", () => {
+    const bodies = [];
+    boot({ prefetchDevices: 0 }, { bodies });
+    expect(bodies.filter((b) => (b.filters || [])
+      .some((f) => f.field === "ztpfDevices.name"))).toHaveLength(0);
+  });
+
+  test("only devices in an OPEN run are prefetched", () => {
+    const bodies = [];
+    boot({ autoExpandGroups: 0, prefetchDevices: 9, layout: "console" }, { bodies });
+    // Nothing is expanded, so nothing is about to be clicked.
+    expect(bodies.filter((b) => (b.filters || [])
+      .some((f) => f.field === "ztpfDevices.name"))).toHaveLength(0);
+  });
+
+  test("a prefetch that fails is silent, and the click still works", () => {
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0, layout: "console" });
+    const g = $scope.tree[0];
+    const d = g.deviceRows[0];
+    // Simulate the prefetch having failed quietly: no cached list, no error.
+    // (console layout, per the note above.)
+    expect($scope.phaseStatus(g, d)).toBeFalsy();
+    expect($scope.phaseMessage(g, d)).toBeFalsy();
+    $scope.toggleDevice(g, d);
+    $httpBackend.flush();
+    expect($scope.phaseStatus(g, d)).toBe("ok");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// track by. Without a stable identity ng-repeat destroys and recreates every
+// row on each rebuild -- which IS the flash, even when the data is identical.
+// ---------------------------------------------------------------------------
+describe("stable row identities", () => {
+  test("phase rows carry a unique key even when a record has no uuid", () => {
+    const rows = window.ztpReport.phaseRows([
+      { stepNumber: 1 }, { stepNumber: 2 }, { stepNumber: 2 }
+    ]);
+    const keys = rows.map((p) => p.key);
+    expect(new Set(keys).size).toBe(3);   // ngRepeat:dupes throws otherwise
+    expect(keys.every(Boolean)).toBe(true);
+  });
+
+  test("every repeat over rebuilt data is tracked by a stable field", () => {
+    const html = require("fs").readFileSync(
+      require("path").resolve(__dirname, "../widget/view.html"), "utf8");
+    const repeats = html.match(/data-ng-repeat(?:-start)?="[^"]+"/g) || [];
+    const untracked = repeats.filter((r) => !/track by/.test(r)
+      // Scope constants are rebuilt by nobody, so they need no identity.
+      && !/ in (LAYOUTS|VERDICTS)\b/.test(r));
+    expect(untracked).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The summary above the list must describe THE LIST. See runKpis in the lib
+// for why these two views of the same fleet legitimately disagree.
+// ---------------------------------------------------------------------------
+describe("run-scoped summary in the Runs layout", () => {
+  test("the Runs layout summarises runs, the flat layouts summarise the fleet", () => {
+    const { $scope } = boot({ prefetchDevices: 0 });
+    expect($scope.runKpi.runs).toBe($scope.treeView.length);
+    expect($scope.runHeadline.text).toMatch(/run/);
+    // The fleet roll-up is still computed for the other three layouts.
+    expect($scope.kpi.devices).toBe($scope.allDevices.length);
+  });
+
+  test("a device failing in an OLDER run shows up in the run summary, not the fleet one", () => {
+    const { $scope } = boot({ prefetchDevices: 0 }, {
+      agg: [
+        { device: "FG1", grp: "rg-1", status: "Fail", secs: 0, newest: "2026-08-01 00:00:00", total: 1 },
+        { device: "FG1", grp: "rg-2", status: "Complete", secs: 9, newest: "2026-08-17 00:00:00", total: 1 }
+      ],
+      groups: hydra([
+        { name: "rg-2", uuid: "g2", totalDevices: 1, createDate: 900 },
+        { name: "rg-1", uuid: "g1", totalDevices: 1, createDate: 100 }
+      ]),
+      failures: [{ stepNumber: 1, name: "Provision", queueStatus: qs("Fail"),
+                   ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "rg-1" } }]
+    });
+    // Fleet: FG1's LATEST run is clean, so the fleet has no failed device.
+    expect($scope.kpi.devicesFailed).toBe(0);
+    // Runs: rg-1 failed, and that is what the list and the chips show. These
+    // two numbers used to sit on the same screen, one of them contradicting
+    // the rows directly beneath it.
+    expect($scope.runKpi.failed).toBe(1);
+    expect($scope.runKpi.runsFailed).toBe(1);
+    expect($scope.runHeadline.level).toBe("failed");
+  });
+
+  test("the run summary follows the filter", () => {
+    const { $scope } = boot({ prefetchDevices: 0 });
+    const all = $scope.runKpi.deviceRuns;
+    $scope.toggleVerdict("failed");
+    expect($scope.runKpi.deviceRuns).toBeLessThan(all);
+    expect($scope.runKpi.failed).toBe($scope.runKpi.deviceRuns);
+    $scope.clearFilters();
+    expect($scope.runKpi.deviceRuns).toBe(all);
+  });
+
+  test("the run count reports the box total, not just the page shown", () => {
+    const { $scope } = boot({ prefetchDevices: 0, runGroupLimit: 1 });
+    expect($scope.tree.length).toBe(1);
+    expect($scope.runGroupsTotal).toBe(1);   // only one group in the fixture
+    expect($scope.runKpi.runsTotal).toBe($scope.runGroupsTotal);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TAGS on the hierarchy
+// ---------------------------------------------------------------------------
+describe("tags", () => {
+  const TAGGED_DEVICES = [
+    { name: "FG1", uuid: "d1", managementIP: "198.51.100.1", ztpfRunning: false,
+      recordTags: ["edge"], ztpfArtifacts: { ztfGroup: "rg-2" } },
+    { name: "FG2", uuid: "d2", managementIP: "198.51.100.2", ztpfRunning: false,
+      recordTags: ["core"], ztpfArtifacts: { ztfGroup: "rg-2" } }
+  ];
+  const TAGGED_GROUPS = [
+    { name: "rg-2", uuid: "g2", totalDevices: 2, totalSteps: 2, totalStepsComplete: 1,
+      totalStepsCompletePercent: 50, totalRunningTimeSeconds: 60, recordTags: ["wave006"],
+      totalRunningTime: "1m", ztpfRunning: false, createDate: 900 }
+  ];
+  const tagged = (extra) => boot(extra || {}, {
+    devices: hydra(TAGGED_DEVICES), groups: hydra(TAGGED_GROUPS)
+  });
+
+  it("asks the server for recordTags on both devices and run groups", () => {
+    const bodies = [];
+    boot({}, { bodies });
+    const dev = bodies.filter((b) => (b.__selectFields || []).indexOf("managementIP") !== -1)[0];
+    const grp = bodies.filter((b) => (b.__selectFields || []).indexOf("totalDevices") !== -1)[0];
+    expect(dev.__selectFields).toContain("recordTags");
+    expect(grp.__selectFields).toContain("recordTags");
+  });
+
+  it("puts the run's own tag and its devices' tags on the run row", () => {
+    const { $scope } = tagged();
+    const g = $scope.tree[0];
+    expect(g.ownTags).toEqual(["wave006"]);
+    expect(g.deviceTags).toEqual(["core", "edge"]);
+  });
+
+  it("builds the tag vocabulary from the runs on screen", () => {
+    // NOT from a query: `groupby recordTags` is a 500 from the aggregate
+    // endpoint, and a chip that selects nothing is worse than no chip.
+    const { $scope } = tagged();
+    expect($scope.tagVocab.map((t) => t.name).sort())
+      .toEqual(["core", "edge", "wave006"]);
+    expect($scope.tagVocab.every((t) => t.count === 1)).toBe(true);
+  });
+
+  it("a tag chip filters the run list, and Clear puts it back", () => {
+    const { $scope } = tagged();
+    const all = $scope.treeView.length;
+    $scope.toggleTag("core");
+    expect($scope.tagActive("core")).toBe(true);
+    // The tag is on a DEVICE, so the run survives carrying only that device.
+    expect($scope.treeView[0].deviceRows.map((d) => d.name)).toEqual(["FG2"]);
+    $scope.clearFilters();
+    expect($scope.tagActive("core")).toBe(false);
+    expect($scope.treeView.length).toBe(all);
+  });
+
+  it("a tag filter counts as a filter, so Clear appears", () => {
+    const { $scope } = tagged();
+    expect($scope.anyFilter()).toBe(false);
+    $scope.toggleTag("edge");
+    expect($scope.anyFilter()).toBe(true);
+  });
+
+  it("an active tag that leaves the vocabulary is dropped, not left pinning an empty view", () => {
+    const { $scope, $httpBackend } = tagged();
+    // A tag that is no longer carried by anything in range -- what happens
+    // when the window narrows past the last run that had it. Left active it
+    // would filter the list to nothing with no visible chip explaining why.
+    $scope.tagFilter = { ghost: true, edge: true };
+    $scope.load({ background: true });
+    $httpBackend.flush();
+    expect($scope.tagActive("ghost")).toBe(false);
+    // A tag still present stays active: pruning must not clear the filter.
+    expect($scope.tagActive("edge")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TIME RANGE
+// ---------------------------------------------------------------------------
+describe("time range", () => {
+  it("defaults to a week and sends it to the server as ISO, not epoch", () => {
+    const bodies = [];
+    const { $scope } = boot({}, { bodies });
+    expect($scope.range).toBe("7d");
+    const grp = bodies.filter((b) => (b.__selectFields || []).indexOf("totalDevices") !== -1)[0];
+    const f = (grp.filters || []).filter((x) => x.field === "createDate")[0];
+    expect(f).toBeTruthy();
+    expect(f.operator).toBe("gte");
+    // Live-verified: the numeric form is a 500 DriverException. If this ever
+    // regresses to an epoch the widget does not degrade, it dies.
+    expect(typeof f.value).toBe("string");
+    expect(f.value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  });
+
+  it("'all time' sends no date filter at all", () => {
+    const bodies = [];
+    boot({ range: "all" }, { bodies });
+    const grp = bodies.filter((b) => (b.__selectFields || []).indexOf("totalDevices") !== -1)[0];
+    expect((grp.filters || []).filter((x) => x.field === "createDate")).toHaveLength(0);
+  });
+
+  it("changing the range refetches in the BACKGROUND, so the page never blanks", () => {
+    const { $scope, $httpBackend } = boot({});
+    const before = $scope.generatedAt;
+    expect(before).toBeTruthy();
+    $scope.setRange("30d");
+    // Mid-flight the old page is still up: no loader, no empty state.
+    expect($scope.loading).toBe(false);
+    expect($scope.refreshing).toBe(true);
+    expect($scope.tree.length).toBeGreaterThan(0);
+    $httpBackend.flush();
+    expect($scope.range).toBe("30d");
+    expect($scope.refreshing).toBe(false);
+  });
+
+  it("re-picking the range already showing does nothing", () => {
+    const { $scope } = boot({});
+    $scope.setRange("7d");
+    expect($scope.refreshing).toBeFalsy();   // no request to flush
+  });
+
+  it("an unknown configured range falls back to the default rather than no filter", () => {
+    const { $scope } = boot({ range: "since-the-dawn-of-time" });
+    expect($scope.range).toBe("7d");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SURVIVING A DASHBOARD REMOUNT
+// ---------------------------------------------------------------------------
+// The FortiSOAR dashboard carries its own auto-refresh (config.refreshInterval,
+// in minutes). It does not ask the widget to update -- it DESTROYS the tile and
+// builds the controller again. That is the page flash the operator reported,
+// and every in-place trick the background-refresh path uses is bypassed,
+// because the scope those tricks protect no longer exists.
+//
+// These tests deliberately do NOT clear the session cache between the two
+// mounts, because the whole point is what the second mount inherits.
+// Rebuild the controller the way the dashboard does: same injector (angular
+// -mocks will not let a module be re-registered mid-test), same config, a
+// fresh scope, and the session cache left alone.
+function remount(config) {
+  let $scope;
+  ngInject((_$rootScope_, _$controller_) => {
+    $scope = _$rootScope_.$new();
+    _$controller_(CTRL_NAME, { $scope, config: config || {} });
+  });
+  return $scope;
+}
+
+describe("surviving a dashboard remount", () => {
+  it("the second mount paints the previous page immediately, with no loader", () => {
+    const first = boot({});
+    expect(first.$scope.tree.length).toBeGreaterThan(0);
+    first.$scope.$broadcast("$destroy");
+
+    const $scope = remount({});
+    // BEFORE any response lands: the page is already there.
+    expect($scope.loading).toBe(false);
+    expect($scope.tree.length).toBeGreaterThan(0);
+    expect($scope.generatedAt).toBeTruthy();
+    first.$httpBackend.flush();
+  });
+
+  it("open runs, filters and the phase cache all survive the remount", () => {
+    // prefetch off, so the open below is a real fetch whose result is what
+    // the remount has to inherit.
+    // autoExpand off too, so the toggle below OPENS the run rather than
+    // closing the one the widget opened on arrival.
+    const cfg = { prefetchDevices: 0, autoExpandGroups: 0 };
+    const first = boot(cfg);
+    const g = first.$scope.tree[0];
+    first.$scope.toggleGroup(g);
+    first.$scope.toggleDevice(g, g.deviceRows[0]);
+    first.$httpBackend.flush();
+    const key = g.name + "::" + g.deviceRows[0].name;
+    expect(first.$scope.phaseState[key]).toBe("ok");
+    first.$scope.$broadcast("$destroy");
+
+    // Same config, or the cache key differs and nothing is restored.
+    const $scope = remount(cfg);
+    expect($scope.openGroup[g.name]).toBe(true);
+    // The steps the operator was reading are still there -- no second fetch,
+    // no spinner under an already-open run.
+    expect($scope.phaseState[key]).toBe("ok");
+    expect($scope.phases[key].length).toBeGreaterThan(0);
+    first.$httpBackend.flush();
+  });
+
+  it("a settings change is NOT overridden by the restored snapshot", () => {
+    // The cache key carries the config. Without that, changing the default
+    // range in the modal would be silently undone by the restore -- which
+    // looks exactly like the setting not working.
+    const first = boot({ range: "30d" });
+    expect(first.$scope.range).toBe("30d");
+    first.$scope.$broadcast("$destroy");
+
+    const $scope = remount({ range: "24h" });
+    expect($scope.range).toBe("24h");
+    first.$httpBackend.flush();
+  });
+
+  it("a request in flight when the tile died does not leave a stuck spinner", () => {
+    const first = boot({});
+    const g = first.$scope.tree[0];
+    const key = g.name + "::" + g.deviceRows[0].name;
+    first.$scope.phaseState[key] = "loading";
+    first.$scope._snapshot();
+    first.$scope.$broadcast("$destroy");
+
+    const $scope = remount({});
+    // That promise resolves into a scope that no longer exists, so a
+    // restored "loading" could never clear.
+    expect($scope.phaseState[key]).not.toBe("loading");
+    first.$httpBackend.flush();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THE PHASE QUERY
+// ---------------------------------------------------------------------------
+describe("the phase query is scoped to the run", () => {
+  it("filters on BOTH relations with `in`, and never with `eq`", () => {
+    // `eq` on a relation is silently ignored by the query API -- a filter that
+    // matches nothing returns the whole table rather than an error. `in` is
+    // honoured on both, which is why the group can be pushed to the server.
+    const bodies = [];
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 }, { bodies });
+    const g = $scope.tree[0];
+    $scope.toggleGroup(g);
+    $scope.toggleDevice(g, g.deviceRows[0]);
+    $httpBackend.flush();
+
+    const phase = bodies.filter((b) =>
+      (b.filters || []).some((f) => f.field === "ztpfDevices.name")).pop();
+    const fields = phase.filters.map((f) => f.field).sort();
+    expect(fields).toEqual(["ztpfDevices.name", "ztpfRunGroups.name"]);
+    phase.filters.forEach((f) => expect(f.operator).toBe("in"));
+    expect(Array.isArray(phase.filters[0].value)).toBe(true);
+  });
+
+  it("stops shipping the two fat relation objects it no longer needs", () => {
+    // They were only ever read to do the group matching client-side. At ~6 KB
+    // a row they were most of the payload: one device's history was 1.5 MB,
+    // of which the UI rendered eleven steps. Scoped and projected, 9.7 KB.
+    const bodies = [];
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 }, { bodies });
+    const g = $scope.tree[0];
+    $scope.toggleGroup(g);
+    $scope.toggleDevice(g, g.deviceRows[0]);
+    $httpBackend.flush();
+
+    const phase = bodies.filter((b) =>
+      (b.filters || []).some((f) => f.field === "ztpfDevices.name")).pop();
+    expect(phase.__selectFields).not.toContain("ztpfDevices");
+    expect(phase.__selectFields).not.toContain("ztpfRunGroups");
+    // ztpfGroup stays: it is a bare string, and some steps carry only that.
+    expect(phase.__selectFields).toContain("ztpfGroup");
+  });
+
+  it("renders what the server returned WITHOUT re-filtering it client-side", () => {
+    // The trap this pins: the old client-side filter compared against
+    // `stepGroup`, which falls back to the bare `ztpfGroup` string once the
+    // relation is dropped from the projection -- and on a real appliance
+    // ztpfGroup holds a DIFFERENT identifier (an `add-...` batch id, not the
+    // run group name). Left in, it rejects every row and every device on the
+    // box renders "no steps ran", with no error anywhere.
+    const steps = [
+      { stepNumber: 1, name: "Provision", queueStatus: qs("Complete"),
+        createDate: 900, stepStartTimestamp: 10, stepStopTimestamp: 20,
+        ztpfGroup: "add-1787767382.97108-126",
+        ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "rg-2" } }
+    ];
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 }, { phases: steps });
+    const g = $scope.tree[0];
+    $scope.toggleGroup(g);
+    const d = g.deviceRows.filter((x) => x.name === "FG1")[0];
+    $scope.toggleDevice(g, d);
+    $httpBackend.flush();
+    expect($scope.phasesFor(g, d)).toHaveLength(1);
+    expect($scope.phaseError[g.name + "::FG1"]).toBeFalsy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// WHAT A BACKGROUND REFRESH IS ALLOWED TO RE-QUERY
+// ---------------------------------------------------------------------------
+describe("a background refresh does not re-run the drill-down queries", () => {
+  it("does not re-prefetch: that is a first-load courtesy", () => {
+    const bodies = [];
+    const { $scope, $httpBackend } = boot({}, { bodies });
+    const countPhase = () => bodies.filter((b) =>
+      (b.filters || []).some((f) => f.field === "ztpfDevices.name")).length;
+    const before = countPhase();
+    $scope.load({ background: true });
+    $httpBackend.flush();
+    // The four base reads happen again; the prefetch does not.
+    expect(countPhase()).toBe(before);
+  });
+
+  // A completed run's steps are immutable. Re-reading them on every tick is a
+  // query per open device that can only ever return the same answer.
+  const openOneAndRefresh = (groups) => {
+    const bodies = [];
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 },
+      { bodies, groups: groups });
+    const g = $scope.tree[0];
+    $scope.toggleGroup(g);
+    $scope.toggleDevice(g, g.deviceRows[0]);
+    $httpBackend.flush();
+    const countPhase = () => bodies.filter((b) =>
+      (b.filters || []).some((f) => f.field === "ztpfDevices.name")).length;
+    const before = countPhase();
+    $scope.load({ background: true });
+    $httpBackend.flush();
+    return { before, after: countPhase() };
+  };
+
+  it("leaves a FINISHED run's phases alone", () => {
+    const { before, after } = openOneAndRefresh();
+    expect(after).toBe(before);
+  });
+
+  it("re-reads a RUNNING run's phases, because those can still change", () => {
+    const running = hydra([Object.assign({}, GROUPS[0], { ztpfRunning: true })]);
+    const { before, after } = openOneAndRefresh(running);
+    expect(after).toBeGreaterThan(before);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The ZTPF board: time scale -> facets -> runs -> steps.
+// ---------------------------------------------------------------------------
+describe("the ZTPF run/step board", () => {
+  test("builds every facet vocabulary out of the fact cube", () => {
+    const { $scope } = boot({});
+    expect($scope.runs).toHaveLength(1);
+    expect($scope.vocab.device.map((v) => v.name).sort()).toEqual(["FG1", "FG2"]);
+    expect($scope.vocab.action.map((v) => v.name).sort())
+      .toEqual(["Get Port Details", "Upgrade Firmware"]);
+    expect($scope.vocab.status.map((v) => v.name).sort()).toEqual(["Complete", "Fail"]);
+    expect($scope.vocab.exception.map((v) => v.name).sort())
+      .toEqual(["Exceptions Found", "OK"]);
+    expect($scope.vocab.group.map((v) => v.name)).toEqual(["rg-2"]);
+  });
+
+  test("the fact cube is fetched inside the time scale, like the run list", () => {
+    // The chips have to describe the window on screen. A vocabulary read from
+    // a wider fetch than the list is a panel full of chips that select
+    // nothing, which reads as the filter being broken.
+    const bodies = [];
+    boot({ range: "7d" }, { bodies });
+    const cube = bodies.filter((b) => (b.aggregates || [])
+      .some((a) => a.alias === "exception") &&
+      !(b.aggregates || []).some((a) => a.alias === "stepNumber"))[0];
+    expect(cube).toBeDefined();
+    expect(cube.filters).toEqual([
+      { field: "createDate", operator: "gte", value: expect.stringMatching(/^\d{4}-/) }
+    ]);
+  });
+
+  test("a facet chip narrows the run list AND the summary together", () => {
+    const { $scope } = boot({});
+    expect($scope.runsView).toHaveLength(1);
+    expect($scope.summary.failed).toBe(1);
+    // Nothing in this fixture ran "Get Port Details" and failed... it did, on
+    // FG1, as a Complete step. Selecting the clean action drops the failure.
+    $scope.facetToggle("action", "Get Port Details");
+    expect($scope.summary.steps).toBe(1);
+    expect($scope.summary.failed).toBe(0);
+    expect($scope.runsView[0].steps.failed).toBe(0);
+    // And a chip that matches nothing empties the list rather than quietly
+    // showing everything.
+    $scope.facetToggle("action", "Get Port Details");
+    $scope.facetToggle("device", "FG1");
+    $scope.facetToggle("action", "Upgrade Firmware");
+    expect($scope.runsView).toHaveLength(0);
+  });
+
+  test("expanding a run fetches its steps once, as one aggregate", () => {
+    const urls = [];
+    const { $scope, $httpBackend } = boot({ autoExpandGroups: 0 }, { urls });
+    const n = urls.length;
+    const g = $scope.runsView[0];
+    $scope.toggleGroup(g);
+    $httpBackend.flush();
+    expect(urls).toHaveLength(n + 1);
+    expect($scope.stepStatusOf(g)).toBe("ok");
+    const rows = $scope.runsView[0].stepRows;
+    expect(rows.map((r) => r.device)).toEqual(["FG1", "FG2"]);
+    // Everything the row has to show, in one place.
+    expect(rows[1]).toMatchObject({
+      device: "FG2", stepNumber: 2, name: "Get Port Details",
+      action: "Upgrade Firmware", status: "Fail", exception: "Exceptions Found"
+    });
+    // Closing and reopening is free.
+    $scope.toggleGroup(g);
+    $scope.toggleGroup(g);
+    expect(urls).toHaveLength(n + 1);
+  });
+
+  test("the step list under a run is narrowed by the same chips, and says so", () => {
+    const { $scope, $httpBackend } = boot({ autoExpandGroups: 0 });
+    $scope.toggleGroup($scope.runsView[0]);
+    $httpBackend.flush();
+    expect($scope.runsView[0].stepRows).toHaveLength(2);
+    $scope.facetToggle("status", "Fail");
+    expect($scope.runsView[0].stepRows).toHaveLength(1);
+    // A step list that is silently a subset reads as missing data.
+    expect($scope.runsView[0].stepsHidden).toBe(1);
+  });
+
+  test("a value that leaves the window is dropped from the live selection", () => {
+    // Otherwise narrowing the time scale pins the view to an empty result via
+    // a chip that is no longer on screen -- indistinguishable from a broken
+    // widget.
+    const { $scope, $httpBackend } = boot({});
+    $scope.facetToggle("device", "FG2");
+    expect($scope.facetCount("device")).toBe(1);
+    $scope.load({ background: true });
+    $httpBackend.flush();
+    expect($scope.facetCount("device")).toBe(1);   // still in the window
+    $scope.facet.device["FG-GONE"] = true;
+    $scope.load({ background: true });
+    $httpBackend.flush();
+    expect($scope.facetOn("device", "FG-GONE")).toBe(false);
+    expect($scope.facetOn("device", "FG2")).toBe(true);
+  });
+
+  test("a long vocabulary collapses, but never while something in it is picked", () => {
+    const facts = [];
+    for (let i = 0; i < 20; i++) {
+      facts.push({ grp: "rg-2", device: "FG1", action: "Action " + i,
+                   status: "Complete", exception: "OK", secs: 1, n: 1 });
+    }
+    const { $scope } = boot({}, { facts });
+    expect($scope.vocab.action).toHaveLength(20);
+    expect($scope.facetShown("action")).toHaveLength($scope.FACET_PEEK);
+    expect($scope.facetMore("action")).toBe(20 - $scope.FACET_PEEK);
+    $scope.facetExpand("action");
+    expect($scope.facetShown("action")).toHaveLength(20);
+    $scope.facetExpand("action");
+    expect($scope.facetShown("action")).toHaveLength($scope.FACET_PEEK);
+    // A hidden ACTIVE chip is a filter the user can neither see nor undo.
+    $scope.facetToggle("action", "Action 19");
+    expect($scope.facetShown("action")).toHaveLength(20);
+    expect($scope.facetCollapsible("action")).toBe(false);
+  });
+
+  test("Clear filters clears every axis, not just the search box", () => {
+    const { $scope } = boot({});
+    $scope.facetToggle("device", "FG1");
+    $scope.facetToggle("status", "Complete");
+    $scope.filter.q = "rg";
+    expect($scope.anyFilter()).toBe(true);
+    $scope.clearFilters();
+    expect($scope.anyFacet()).toBe(false);
+    expect($scope.filter.q).toBe("");
+    expect($scope.runsView).toHaveLength(1);
+  });
+
+  test("the Runs layout does not warm per-device phase lists it cannot show", () => {
+    // There is no device level in this layout any more -- a run expands
+    // straight to its steps -- so a per-device prefetch is a handful of
+    // queries per load for rows nobody can click.
+    const bodies = [];
+    boot({ prefetchDevices: 9 }, { bodies });
+    expect(bodies.filter((b) => (b.filters || [])
+      .some((f) => f.field === "ztpfDevices.name"))).toHaveLength(0);
+  });
+
+  test("the progress bar is steps complete over the run's own total", () => {
+    const { $scope } = boot({});
+    // The fixture run declares 2 steps, 1 complete.
+    expect($scope.runsView[0].progress).toEqual({ total: 2, complete: 1, percent: 50 });
   });
 });

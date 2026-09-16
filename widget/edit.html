@@ -26,14 +26,50 @@
     </div>
 
     <div class="form-group">
+      <label for="rr-cfg-range" class="control-label">Default time range</label>
+      <select id="rr-cfg-range" name="range" class="form-control"
+              data-ng-model="config.range"
+              data-ng-options="r.id as r.label for r in rangeOptions"
+              data-testid="cfg-range"></select>
+      <small class="help-block">
+        How far back the run list reaches. Applied by the server, so a narrow
+        range is also a smaller query. Viewers can widen it without opening
+        settings; this sets where they start.
+      </small>
+    </div>
+
+    <div class="form-group">
       <label for="rr-cfg-layout" class="control-label">Default view</label>
       <select id="rr-cfg-layout" name="layout" class="form-control"
               data-ng-model="config.layout"
               data-ng-options="o.v as o.label for o in layoutOptions"
               data-testid="cfg-layout"></select>
       <small class="help-block">
-        Which reading the widget opens with. All three stay one click apart in
+        Which reading the widget opens with. All four stay one click apart in
         the widget header, so this only sets the starting point.
+      </small>
+    </div>
+
+    <div class="form-group">
+      <label for="rr-cfg-autoexpand" class="control-label">Runs opened on load</label>
+      <input id="rr-cfg-autoexpand" name="autoExpandGroups" type="number" min="0" max="20"
+             class="form-control" data-ng-model="config.autoExpandGroups"
+             data-testid="cfg-autoexpand">
+      <small class="help-block">
+        Runs view only. The newest N runs open themselves, and any run with a
+        failed device opens regardless. 0 leaves everything collapsed.
+      </small>
+    </div>
+
+    <div class="form-group">
+      <label for="rr-cfg-prefetch" class="control-label">Phase lists to prefetch</label>
+      <input id="rr-cfg-prefetch" name="prefetchDevices" type="number" min="0" max="25"
+             class="form-control" data-ng-model="config.prefetchDevices"
+             data-testid="cfg-prefetch">
+      <small class="help-block">
+        Runs view only. Loads the step detail for this many devices in the
+        opened runs before anyone clicks, so the first drill-down is instant.
+        Failed devices are fetched first. 0 fetches only on click.
       </small>
     </div>
 
@@ -88,6 +124,20 @@
           <input id="rr-cfg-trend" type="checkbox" data-ng-model="config.showTrend"
                  data-testid="cfg-trend">
           Show the completion trend chart
+        </label>
+      </div>
+      <div class="checkbox">
+        <label for="rr-cfg-tags">
+          <input id="rr-cfg-tags" type="checkbox" data-ng-model="config.showTags"
+                 data-testid="cfg-tags">
+          Show device and run tags, and the tag filter
+        </label>
+      </div>
+      <div class="checkbox">
+        <label for="rr-cfg-newtab">
+          <input id="rr-cfg-newtab" type="checkbox" data-ng-model="config.openInNewTab"
+                 data-testid="cfg-newtab">
+          Open device / run / step links in a new tab
         </label>
       </div>
       <div class="checkbox">

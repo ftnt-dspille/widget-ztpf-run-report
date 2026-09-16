@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1011DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1016DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1011DevCtrl", ztpRunReport1011DevCtrl);
+    .controller("ztpRunReport1016DevCtrl", ztpRunReport1016DevCtrl);
 
-  ztpRunReport1011DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
+  ztpRunReport1016DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
 
-  function ztpRunReport1011DevCtrl($scope, config, $http, $window, $timeout, $q) {
+  function ztpRunReport1016DevCtrl($scope, config, $http, $window, $timeout, $q) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -34,29 +34,59 @@
       stepPage: 1000,           // step records to pull
       groupPage: 500,
       refreshSecs: 0,           // 0 = manual only
-      layout: "answer",         // answer | console | grid -- see LAYOUTS
+      layout: "groups",         // groups | answer | console | grid -- see LAYOUTS
       showTrend: true,
-      showRunGroups: true
+      showRunGroups: true,
+      openInNewTab: true,       // deep links: new tab, or navigate in place
+      // How many runs open themselves on load. A ZTP operator almost always
+      // wants the run they just dispatched, and making them click to see it is
+      // the single biggest thing that made this widget feel like a wall.
+      autoExpandGroups: 1,
+      // Phase lists to fetch BEFORE anyone clicks, so the first drill-down is
+      // instant. Failed devices first -- they are what the click is for.
+      // 0 turns prefetching off.
+      prefetchDevices: 4,
+      // How far back the run list reaches. The widget shipped with no date
+      // axis, so it showed "the newest N runs" -- which is a different
+      // question on a quiet box than on a busy one. A week is the batch an
+      // operator is still answering for.
+      range: "7d",
+      // Tags are how this fleet is actually organised (a run carries its wave,
+      // a device carries what kind of kit it is), so they are on by default.
+      showTags: true
     }, config || {});
 
     // Three ways to read the same fleet, not three widgets. The dashboard pins
     // one via config; the analyst can flip live without opening settings,
     // because which view answers your question depends on the question.
     $scope.LAYOUTS = [
+      { id: "groups",  label: "Runs",    hint: "Run group -> devices -> phases" },
       { id: "answer",  label: "Answer",  hint: "Lead with what needs attention" },
       { id: "console", label: "Console", hint: "Fleet rail + per-device detail" },
       { id: "grid",    label: "Grid",    hint: "One card per device" }
     ];
-    $scope.layout = ["answer", "console", "grid"].indexOf($scope.config.layout) >= 0
-      ? $scope.config.layout : "answer";
+    var LAYOUT_IDS = ["groups", "answer", "console", "grid"];
+    // Runs is the default because a ZTP device is almost never interesting on
+    // its own: it was dispatched as part of a batch, and "did MY run work" is
+    // the question. The flat layouts stay for fleet-wide sweeps.
+    $scope.layout = LAYOUT_IDS.indexOf($scope.config.layout) >= 0
+      ? $scope.config.layout : "groups";
     $scope.setLayout = function (id) {
       $scope.layout = id;
       if (id === "console" && !$scope.selected) selectDefault();
+      snapshot();
     };
     $scope.isLayout = function (id) { return $scope.layout === id; };
 
+    // `loading` means THERE IS NOTHING TO SHOW -- it blanks the body. A timed
+    // refresh must never set it: the data on screen is still true while the
+    // next read is in flight, and tearing the page down to say so is the
+    // flash. `refreshing` is the quiet counterpart, and it only dims a
+    // timestamp -- nothing moves.
     $scope.loading = true;
+    $scope.refreshing = false;
     $scope.error = null;
+    $scope.refreshError = "";
     $scope.truncated = "";
     $scope.generatedAt = null;
     // ALWAYS A DOT. The search box lives inside an `ng-if`, which creates a
@@ -66,12 +96,159 @@
     // via the prototype chain and reaches this scope.
     $scope.filter = { q: "" };
     $scope.verdictFilter = {};       // verdict -> bool, empty object = no filter
+    $scope.tagFilter = {};           // tag name -> bool, empty object = no filter
+    $scope.tagVocab = [];            // [{name, count}] for the filter bar
+
+    // ---- the facet filters ----------------------------------------------
+    /** Six axes, each a {value: true} map. They are held in ONE object so the
+     *  whole selection snapshots, clears and tests as a unit -- and so the
+     *  template can drive every facet through the same three functions
+     *  instead of six near-identical copies of them.
+     *
+     *  Every vocabulary below is derived from the run groups inside the
+     *  current TIME SCALE, and from nothing else. The time scale is therefore
+     *  not a seventh chip: it is the question the other six are asked about,
+     *  which is why it gets a row to itself above them. */
+    $scope.FACETS = [
+      { id: "group",     label: "Run group",        hint: "Which dispatches to show" },
+      { id: "tag",       label: "Tag",              hint: "Tags on the run groups in this window" },
+      { id: "device",    label: "Device",           hint: "Every device that appears in these runs" },
+      { id: "action",    label: "Automation action", hint: "The action behind each step" },
+      { id: "status",    label: "Step status",      hint: "How the step ended" },
+      { id: "exception", label: "Step exception",   hint: "Whether the step's output was clean" }
+    ];
+    var FACET_IDS = $scope.FACETS.map(function (f) { return f.id; });
+    function blankFacets() {
+      var o = {};
+      FACET_IDS.forEach(function (id) { o[id] = {}; });
+      return o;
+    }
+    $scope.facet = blankFacets();        // axis -> {value: true}
+    $scope.vocab = blankFacets();        // axis -> [{name, count}] (replaced on build)
+    // Which axes are drawn expanded. A fleet can have eighty run groups and
+    // sixty actions in one window; eighty chips above the list IS the wall
+    // this widget was built to stop being. Anything past FACET_PEEK collapses
+    // to the first few plus a "+N more", and the axis remembers its own state.
+    $scope.facetOpen = {};
+    $scope.FACET_PEEK = 8;
+    $scope.RANGES = R.RANGES;
+    $scope.range = R.rangeById($scope.config.range) ? $scope.config.range : "7d";
     // Bound by ng-repeat, so it must be a STABLE reference -- see view.html.
     $scope.VERDICTS = ["failed", "running", "pending", "healthy"];
-    $scope.expanded = {};            // device name -> bool
+    $scope.expanded = {};            // device name -> bool (flat layouts)
     $scope.devices = [];
     $scope.groups = [];
     $scope.kpi = null;
+
+    // ---- groups layout state ---------------------------------------------
+    // Keyed by NAME / "<group>::<device>", never by object reference: every
+    // rebuild (and every auto-refresh) produces fresh row objects, so a
+    // reference-keyed open state would silently collapse the whole tree on the
+    // first refresh. Same reason $scope.selectedName exists below.
+    $scope.tree = [];                // all run groups, devices attached
+    $scope.treeView = [];            // the filtered slice actually rendered
+    $scope.openGroup = {};           // group name -> bool
+    $scope.openDevice = {};          // "<group>::<device>" -> bool
+    $scope.phases = {};              // "<group>::<device>" -> phase rows
+    $scope.phaseState = {};          // same key -> "loading" | "error" | "ok"
+    $scope.phaseError = {};          // same key -> message
+    $scope.phasePending = {};        // same key -> bool, a request is in flight
+
+    // ---- ZTPF run list state ---------------------------------------------
+    $scope.runs = [];                // run groups in range, facts attached
+    $scope.runsView = [];            // the filtered slice actually rendered
+    $scope.summary = null;           // recomputed from runsView, always
+    $scope.verdictLine = null;
+    $scope.stepRows = {};            // run name -> step rows (all of them)
+    $scope.stepState = {};           // run name -> "loading" | "error" | "ok"
+    $scope.stepError = {};           // run name -> message
+
+    // ---- surviving a dashboard refresh -----------------------------------
+    /** The FortiSOAR dashboard has an auto-refresh of its own
+     *  (`config.refreshInterval`, in minutes), and it does not ask the widget
+     *  to update -- it DESTROYS the tile and constructs the controller again
+     *  from nothing. That is the page flash: not a redraw, a remount. Every
+     *  in-place trick the background refresh path uses is bypassed, because
+     *  the scope those tricks protect no longer exists.
+     *
+     *  Nothing in a widget can refuse a remount. What it can do is refuse to
+     *  start from an empty page: the last good render is parked on $window,
+     *  which outlives the controller, and the new instance paints it on its
+     *  FIRST digest -- before any request goes out. The fetch then happens in
+     *  the background, exactly as it would have. What the eye sees is the same
+     *  page continuing, which is what "seamless" means here.
+     *
+     *  Keyed by title so two tiles of this widget on one board keep their own
+     *  state. Nothing here is persisted beyond the page: a reload starts clean.
+     */
+    var SESSION = $window.__ztpRunReportSession ||
+                  ($window.__ztpRunReportSession = {});
+    // The key carries the CONFIG, not just the title. Restoring a snapshot
+    // taken under different settings would silently defeat them -- change the
+    // default range in the modal and the restored state would put the old one
+    // straight back, which looks exactly like the setting not working. A
+    // settings change lands on a different key, so it mounts clean.
+    var SESSION_KEY = "t:" + ($scope.config.title || "ztpRunReport") + "|" +
+      [$scope.config.range, $scope.config.scope, $scope.config.layout,
+       $scope.config.runGroupLimit, $scope.config.groupPage,
+       $scope.config.stepPage, $scope.config.autoExpandGroups,
+       $scope.config.prefetchDevices, $scope.config.showTags].join(",");
+    // Long enough to cover any dashboard refresh interval, short enough that a
+    // tile reopened much later loads fresh rather than showing stale numbers
+    // with a stale timestamp under them.
+    var SESSION_TTL_MS = 15 * 60 * 1000;
+
+    // The rendered state, and the UI state that makes it feel continuous. The
+    // phase CACHE rides along too -- an open run that had to re-fetch its
+    // steps after every remount was the second-order flash.
+    var SNAPSHOT_KEYS = ["tree", "groups", "allDevices", "devices", "treeView",
+      "kpi", "runKpi", "headline", "runHeadline", "verdictSlices", "verdictDonut",
+      "statusSlices", "statusDonut", "trend", "failures", "runGroupsTotal",
+      "tagVocab", "truncated", "generatedAt", "selected",
+      "openGroup", "openDevice", "phases", "phaseState", "phaseError",
+      "verdictFilter", "tagFilter", "filter", "range",
+      "facet", "vocab", "facetOpen", "runs", "runsView", "summary",
+      "verdictLine", "stepRows", "stepState", "stepError"];
+
+    function snapshot() {
+      var box = { at: Date.now(), data: {} };
+      SNAPSHOT_KEYS.forEach(function (k) { box.data[k] = $scope[k]; });
+      SESSION[SESSION_KEY] = box;
+    }
+    $scope._snapshot = snapshot;
+
+    /** Returns true if a previous render was restored, in which case the
+     *  caller must refresh in the BACKGROUND rather than showing a loader. */
+    function restore() {
+      var box = SESSION[SESSION_KEY];
+      if (!box || !box.data || !box.data.tree) return false;
+      if (Date.now() - box.at > SESSION_TTL_MS) { delete SESSION[SESSION_KEY]; return false; }
+      SNAPSHOT_KEYS.forEach(function (k) {
+        if (box.data[k] !== undefined) $scope[k] = box.data[k];
+      });
+      // A request that was in flight when the tile was destroyed never lands
+      // in this instance, so anything mid-flight is reset rather than left
+      // showing a spinner that can never resolve.
+      $scope.phasePending = {};
+      Object.keys($scope.phaseState || {}).forEach(function (k) {
+        if ($scope.phaseState[k] === "loading") $scope.phaseState[k] = null;
+      });
+      Object.keys($scope.stepState || {}).forEach(function (k) {
+        if ($scope.stepState[k] === "loading") $scope.stepState[k] = null;
+      });
+      // The whole point is not to paint a loader over a page we already have.
+      // `loading` is initialised true for a genuine cold start, and leaving it
+      // set here would show "Loading ZTP fleet data..." on top of a perfectly
+      // good restored render -- the flash, preserved exactly.
+      $scope.loading = false;
+      $scope.error = null;
+      return true;
+    }
+    $scope._restore = restore;
+    // Global state deserves a way to clear it: the tests exercise many mounts
+    // in one jsdom window, where a leaked snapshot would silently satisfy
+    // assertions that are meant to prove a cold mount fetches.
+    $scope._clearSession = function () { $window.__ztpRunReportSession = {}; };
 
     // ---- fetch -----------------------------------------------------------
     // Records are read through POST /api/query/<module> with __selectFields, NOT
@@ -86,12 +263,15 @@
     // Relation SUBfields cannot be projected: asking for "ztpfDevices.name"
     // drops the relation entirely rather than narrowing it, so the two relations
     // this widget joins on are requested whole.
+    // `recordTags` projects fine and costs almost nothing (a short array of
+    // strings), which is why tags are read here rather than through a second
+    // query against the tags module.
     var DEVICE_FIELDS = ["name", "managementIP", "platform", "firmware", "adom",
       "connectionStatus", "configStatus", "ztpfRunning", "ztpfArtifacts",
-      "ztpfManagers", "uuid"];
+      "ztpfManagers", "recordTags", "uuid"];
     var GROUP_FIELDS = ["name", "totalDevices", "totalSteps", "totalStepsComplete",
       "totalStepsCompletePercent", "totalRunningTime", "totalRunningTimeSeconds",
-      "ztpfRunning", "createDate", "uuid"];
+      "ztpfRunning", "recordTags", "createDate", "uuid"];
 
     // Without an explicit $limit the platform serves a default page of 30. The
     // graph widget shipped that bug: a device on its second run returned a
@@ -108,6 +288,51 @@
     // of 955). The ONLY tell is rows === limit, which is why that check below
     // raises the same "Partial data" banner a short record page does.
     var AGG_LIMIT = 5000;
+
+    // ---- the fact cube ---------------------------------------------------
+    /** The filter substrate: one row per distinct
+     *  (run, device, action, status, exception), with a step count and a time.
+     *
+     *  Every chip in the filter panel, every number in the summary and every
+     *  run-row bar is a fold of THIS, which is why there is one query for the
+     *  lot rather than one per axis. It has to be an aggregate and not a
+     *  record page: a `groupby` on a relation returns the related record's
+     *  name as a scalar, which `__selectFields` flatly cannot do -- projecting
+     *  `ztpfDevices` drags the manager's entire sourceData dump along with it
+     *  (that is the 14 MB that used to freeze the tab), and `ztpfAutomationActions`
+     *  is the same shape.
+     *
+     *  Date-filtered server-side, for the same reason the run list is: the
+     *  facet vocabularies must describe the window on screen, and an action
+     *  chip offering something last seen in March is a chip that selects
+     *  nothing. */
+    var FACT_AGGREGATES = [
+      { operator: "groupby", field: "ztpfRunGroups.name", alias: "grp" },
+      { operator: "groupby", field: "ztpfDevices.name", alias: "device" },
+      { operator: "groupby", field: "ztpfAutomationActions.name", alias: "action" },
+      { operator: "groupby", field: "queueStatus.itemValue", alias: "status" },
+      { operator: "groupby", field: "outputStatus.itemValue", alias: "exception" },
+      { operator: "sum", field: "stepTimeSeconds", alias: "secs" },
+      { operator: "countdistinct", field: "*", alias: "n" }
+    ];
+
+    /** The step list under ONE expanded run: the fact cube with the step's own
+     *  name and number added, scoped to that run. Same shape, same reasons,
+     *  and small -- a 22-step run is 22 rows of six short strings.
+     *
+     *  `in`, never `eq`: `eq` on a relation is SILENTLY IGNORED by this
+     *  endpoint, and a filter that is ignored does not return nothing, it
+     *  returns the whole table. */
+    var GROUP_STEP_AGGREGATES = [
+      { operator: "groupby", field: "ztpfDevices.name", alias: "device" },
+      { operator: "groupby", field: "stepNumber", alias: "stepNumber" },
+      { operator: "groupby", field: "name", alias: "step" },
+      { operator: "groupby", field: "ztpfAutomationActions.name", alias: "action" },
+      { operator: "groupby", field: "queueStatus.itemValue", alias: "status" },
+      { operator: "groupby", field: "outputStatus.itemValue", alias: "exception" },
+      { operator: "sum", field: "stepTimeSeconds", alias: "secs" }
+    ];
+
     var STEP_AGGREGATES = [
       { operator: "groupby", field: "ztpfDevices.name", alias: "device" },
       { operator: "groupby", field: "ztpfRunGroups.name", alias: "grp" },
@@ -122,11 +347,121 @@
       "stepStopTimestamp", "modifyDate", "createDate", "uuid",
       "ztpfDevices", "ztpfRunGroups", "ztpfGroup"];
 
+    // The phase list -- which named step passed, which failed, which has not
+    // run yet -- is the ONE thing the aggregate cannot answer, so it is fetched
+    // per (device, run), on expand, and cached.
+    //
+    // It is filtered on BOTH relations. The earlier version filtered on the
+    // device alone, out of a well-founded fear of relation filters: `eq` on a
+    // relation IS silently ignored, and a filter that quietly matches nothing
+    // returns the whole table. But `in` is honoured on both, which is
+    // measurable rather than a matter of trust -- an `in` against a run group
+    // that does not exist returns 0 rows, where a silently-ignored filter
+    // would return everything. That check is what licenses this.
+    //
+    // It matters a lot. A device's steps across EVERY run it has ever been in
+    // is 251 rows / 1.5 MB on the lab fleet, of which the UI renders the 11
+    // belonging to the run you opened. Scoped to the run, and with the two fat
+    // relation objects dropped from the projection (they were only ever read
+    // to do this same matching client-side, and at ~6 KB a row they were most
+    // of the payload), the same list is 9.7 KB -- 157x smaller.
+    //
+    // `ztpfGroup` stays: it is a bare string, and some steps carry only that.
+    var PHASE_FIELDS = ["stepNumber", "name", "triggerKey", "queueStatus",
+      "outputStatusMessage", "stepStartTimestamp", "stepStopTimestamp",
+      "stepTimeSeconds", "createDate", "uuid", "ztpfGroup"];
+
+    /** The step list for ONE run, every device in it, as an aggregate.
+     *
+     *  This replaced a per-DEVICE fetch. The run is the unit the operator
+     *  dispatched and the unit they expand, and asking per device meant one
+     *  request per row plus a device level they had to click through to reach
+     *  the steps -- two clicks to see the thing the run is made of. */
+    function fetchGroupSteps(groupName) {
+      var url = "/api/query/" + STEP_MODULE + "?$limit=2000";
+      var body = {
+        logic: "AND",
+        filters: [{ field: "ztpfRunGroups.name", operator: "in", value: [groupName] }],
+        aggregates: GROUP_STEP_AGGREGATES
+      };
+      return $http.post(url, body).then(function (resp) {
+        var d = (resp && resp.data) || {};
+        return d["hydra:member"] || (angular.isArray(d) ? d : []);
+      });
+    }
+
+    /** Fetch (once) and cache one run's steps. Cached on the run NAME, not on
+     *  the row object, because every rebuild produces fresh rows -- a
+     *  reference-keyed cache would miss on the first background refresh and
+     *  re-query every open run on every tick. */
+    function loadGroupSteps(g, opts) {
+      var name = g && g.name;
+      if (!name) return;
+      var force = !!(opts && opts.force);
+      if ($scope.stepState[name] === "loading") return;
+      if ($scope.stepState[name] === "ok" && !force) return;
+      // A forced re-read keeps the CURRENT rows on screen while it runs.
+      // Setting "loading" would swap them for a spinner on every refresh tick,
+      // which is the page flash again, one level down.
+      if (!force) $scope.stepState[name] = "loading";
+      $scope.stepError[name] = "";
+      fetchGroupSteps(name).then(function (rows) {
+        $scope.stepRows[name] = R.groupStepRows(rows || []);
+        $scope.stepState[name] = "ok";
+        applyFilter({ reopen: false });
+        snapshot();
+      }).catch(function (err) {
+        if (force && $scope.stepRows[name]) return;
+        $scope.stepState[name] = "error";
+        $scope.stepError[name] = describe(err);
+      });
+    }
+    $scope.loadGroupSteps = loadGroupSteps;
+    $scope.retryGroupSteps = function (g) {
+      $scope.stepState[g.name] = null;
+      loadGroupSteps(g);
+    };
+    var NO_STEPS = [];
+    $scope.stepsFor = function (g) { return (g && g.stepRows) || NO_STEPS; };
+    $scope.stepStatusOf = function (g) { return $scope.stepState[g && g.name]; };
+    $scope.stepMessage = function (g) { return $scope.stepError[g && g.name]; };
+
+    function fetchPhases(deviceName, groupName) {
+      var url = "/api/query/" + STEP_MODULE + "?$limit=500";
+      var filters = [{ field: "ztpfDevices.name", operator: "in", value: [deviceName] }];
+      if (groupName) {
+        filters.push({ field: "ztpfRunGroups.name", operator: "in", value: [groupName] });
+      }
+      var body = {
+        logic: "AND",
+        filters: filters,
+        __selectFields: PHASE_FIELDS,
+        sort: [{ field: "stepNumber", direction: "ASC" }]
+      };
+      return $http.post(url, body).then(function (resp) {
+        var d = (resp && resp.data) || {};
+        return d["hydra:member"] || (angular.isArray(d) ? d : []);
+      });
+    }
+
+    /** The date filter, server-side, as the query API will actually take it.
+     *
+     *  ISO-8601 -- NOT epoch. `createDate gte <number>` is a 500
+     *  DriverException from this endpoint even though createDate is stored as
+     *  an epoch float, so sending the number the record carries takes the
+     *  whole widget down. Pinned by a test for exactly that reason. */
+    function rangeFilters() {
+      var from = R.rangeStartISO($scope.range);
+      if (!from) return [];
+      return [{ field: "createDate", operator: "gte", value: from }];
+    }
+    $scope._rangeFilters = rangeFilters;
+
     function fetchAll() {
       var short = [];
-      function query(mod, fields, limit, sort) {
+      function query(mod, fields, limit, sort, filters) {
         var url = "/api/query/" + mod + "?$limit=" + encodeURIComponent(limit);
-        var body = { logic: "AND", filters: [], __selectFields: fields,
+        var body = { logic: "AND", filters: filters || [], __selectFields: fields,
                      sort: sort || [] };
         return $http.post(url, body).then(function (resp) {
           var d = (resp && resp.data) || {};
@@ -138,9 +473,9 @@
           return members;
         });
       }
-      function aggregate(mod, aggregates, limit) {
+      function aggregate(mod, aggregates, limit, filters) {
         var url = "/api/query/" + mod + "?$limit=" + encodeURIComponent(limit);
-        return $http.post(url, { logic: "AND", filters: [], aggregates: aggregates })
+        return $http.post(url, { logic: "AND", filters: filters || [], aggregates: aggregates })
           .then(function (resp) {
             var d = (resp && resp.data) || {};
             var rows = d["hydra:member"] || (angular.isArray(d) ? d : []);
@@ -170,16 +505,18 @@
       return $q.all({
         devices: query(DEVICE_MODULE, DEVICE_FIELDS, 500),
         stepAgg: aggregate(STEP_MODULE, STEP_AGGREGATES, AGG_LIMIT),
+        facts: aggregate(STEP_MODULE, FACT_AGGREGATES, AGG_LIMIT, rangeFilters()),
         failures: failedSteps(Number($scope.config.stepPage) || 1000),
         groups: query(GROUP_MODULE, GROUP_FIELDS, Number($scope.config.groupPage) || 500,
-                      [{ field: "createDate", direction: "DESC" }])
+                      [{ field: "createDate", direction: "DESC" }], rangeFilters())
       }).then(function (res) {
         res.short = short;
         return res;
       });
     }
 
-    function build(res) {
+    function build(res, opts) {
+      var background = !!(opts && opts.background);
       var devRows = R.deviceRowsFromAggregate(res.devices, res.stepAgg, res.failures,
                                               { scope: $scope.config.scope });
       // Steps-per-group and the per-group device list come out of the same
@@ -188,6 +525,47 @@
 
       $scope.allDevices = devRows;
       $scope.groups = groupRows.slice(0, Number($scope.config.runGroupLimit) || 25);
+      // The hierarchy is a RESHAPE of the same aggregate, not a second fetch --
+      // the cube is already grouped by {device, group, status}. See
+      // ztpReport.groupDeviceRows.
+      $scope.tree = R.groupTree($scope.groups, res.stepAgg, res.failures, res.devices);
+
+      // ---- the run/step model the ZTPF board actually renders ------------
+      // Note this hangs off `groups`, the RANGE-FILTERED run list, and the
+      // fact cube is range-filtered by the same bound. The two agree by
+      // construction, which is the only way the chip counts can be trusted:
+      // a vocabulary built from a wider fetch than the list would offer chips
+      // that select nothing.
+      $scope.runs = R.attachFacts($scope.groups, R.stepFacts(res.facts));
+      $scope.vocab = R.facetVocab($scope.runs);
+      // A value can leave the window when the time scale narrows. Dropping it
+      // from the live selection too stops the view being silently pinned to an
+      // empty result by a chip that is no longer on screen -- which reads as
+      // the widget being broken, not as the filter being stale.
+      FACET_IDS.forEach(function (id) {
+        var live = {};
+        ($scope.vocab[id] || []).forEach(function (v) { live[v.name] = true; });
+        Object.keys($scope.facet[id]).forEach(function (v) {
+          if (!live[v]) delete $scope.facet[id][v];
+        });
+      });
+      // The vocabulary comes from the RUNS on screen, not from a query. A
+      // `groupby` on recordTags is a 500 from the aggregate endpoint, and the
+      // tags worth offering are the ones present in the range being viewed
+      // anyway -- a chip that selects nothing is worse than an absent chip.
+      $scope.tagVocab = R.allTags($scope.tree);
+      // A tag can leave the vocabulary when the range narrows. Dropping it
+      // from the active filter too stops the view from being silently pinned
+      // to an empty result by a chip that is no longer on screen.
+      var live = {};
+      $scope.tagVocab.forEach(function (t) { live[t.name] = true; });
+      Object.keys($scope.tagFilter).forEach(function (t) {
+        if (!live[t]) delete $scope.tagFilter[t];
+      });
+      // The FULL count, not the sliced page. "25 of 25 runs" on a box with 328
+      // of them reads as "that is all there is"; the slice is a display limit
+      // (config.runGroupLimit), and the footer has to say so.
+      $scope.runGroupsTotal = groupRows.length;
 
       // Everything downstream counts the SCOPED step set -- the steps the device
       // rows actually counted -- not the raw fetch. Feeding the raw fetch to the
@@ -204,7 +582,7 @@
       $scope.kpi = R.kpis(devRows, groupRows, scoped);
       // The donut counts DEVICES, not steps. A step-status mix answers "how
       // busy is the fleet"; the question this report exists for is "how many
-      // devices are actually upgraded", and those two disagree badly whenever
+      // devices actually finished", and those two disagree badly whenever
       // one failure is spread thin across a lot of completed work.
       $scope.verdictSlices = R.verdictTally(devRows);
       $scope.verdictDonut = R.donut($scope.verdictSlices, { cx: 90, cy: 90, r: 78, inner: 52 });
@@ -221,16 +599,160 @@
         ? "Partial data: " + res.short.join(", ") + ". Totals below count only what was returned."
         : "";
       $scope.generatedAt = new Date();
-      applyFilter();
+      applyFilter({ reopen: !background });
       selectDefault();
+      snapshot();
+      // Opening a run is a courtesy on arrival, not something a timer may do
+      // to a page someone is reading. A refresh that popped a newly-failed run
+      // open under the cursor would be the same defect as the flash.
+      if (!background) autoExpand();
+      // Prefetch is a FIRST-LOAD courtesy. On a background refresh the cache is
+      // already warm, and re-running it would re-issue the same queries every
+      // minute for lists nobody has opened.
+      if (!background) prefetchPhases();
     }
 
-    function applyFilter() {
+    /** Warm the phase cache for the devices someone is most likely to open.
+     *
+     *  Ordering is the whole point: FAILED devices in the runs that are open,
+     *  then anything still running, and only then the rest. A drill-down into
+     *  a failure is what this view exists for, and making that one instant is
+     *  worth a handful of small queries; prefetching a fleet of healthy
+     *  devices nobody will click is just load on the box.
+     *
+     *  Each fetch is the same cached, per-device read `toggleDevice` would
+     *  make, so a click on a prefetched device costs nothing and a click on
+     *  one we skipped behaves exactly as before. */
+    function prefetchPhases() {
+      var budget = Number($scope.config.prefetchDevices);
+      if (!isFinite(budget) || budget <= 0) return;
+      // The Runs layout no longer HAS a device level -- a run expands straight
+      // to its steps, in one aggregate. Warming per-device phase lists nobody
+      // can click would be a handful of queries per load for nothing.
+      if ($scope.isLayout("groups")) return;
+      var open = [], running = [], rest = [];
+      ($scope.treeView || []).forEach(function (g) {
+        if (!$scope.openGroup[g.name]) return;   // only what is on screen
+        (g.deviceRows || []).forEach(function (d) {
+          if (d.verdict === "failed") open.push([g, d]);
+          else if (d.verdict === "running") running.push([g, d]);
+          else rest.push([g, d]);
+        });
+      });
+      open.concat(running, rest).slice(0, budget).forEach(function (pair) {
+        // Quiet: no "loading" state is shown for a list nobody has opened yet.
+        loadPhases(pair[0], pair[1], { quiet: true });
+      });
+    }
+    $scope._prefetchPhases = prefetchPhases;
+
+    /** Open the newest run (or every failed one) so the page answers something
+     *  before the first click. Only ever opens -- a group the user closed by
+     *  hand stays closed across a refresh. */
+    function autoExpand() {
+      var n = Number($scope.config.autoExpandGroups);
+      if (!isFinite(n) || n <= 0) return;
+      var opened = 0;
+      ($scope.runsView || []).forEach(function (g) {
+        if (opened >= n && g.verdict !== "failed") return;
+        if ($scope.openGroup[g.name] === false) return;   // closed on purpose
+        $scope.openGroup[g.name] = true;
+        loadGroupSteps(g);
+        opened += 1;
+      });
+    }
+
+    function applyFilter(opts) {
       $scope.devices = R.filterDevices($scope.allDevices || [], $scope.filter.q, $scope.verdictFilter);
       $scope.bars = R.deviceBars($scope.devices);
+      $scope.treeView = R.filterGroups($scope.tree || [], $scope.filter.q,
+                                       $scope.verdictFilter, $scope.tagFilter);
+      // Recomputed from the FILTERED tree: the numbers above the list always
+      // describe the list, including while a chip is narrowing it.
+      $scope.runKpi = R.runKpis($scope.treeView, $scope.runGroupsTotal);
+      $scope.runHeadline = R.runHeadline($scope.treeView, $scope.runKpi);
+
+      // The ZTPF run list, and the summary that has to agree with it. Both
+      // come out of the same call: `runsView` carries only the facts that
+      // matched, and `runSummary` is a sum over exactly those. That is what
+      // "the summary keeps calculating by what is shown" means mechanically
+      // -- there is no second source for it to drift from.
+      $scope.runsView = R.filterRunGroups($scope.runs || [], $scope.facet, $scope.filter.q);
+      $scope.summary = R.runSummary($scope.runsView);
+      $scope.verdictLine = R.runVerdictLine($scope.runsView, $scope.summary);
+      // An open run's step list is narrowed by the same chips, so the rows
+      // under a run are the rows you asked for rather than the whole run with
+      // them buried in it.
+      $scope.runsView.forEach(function (g) {
+        var all = $scope.stepRows[g.name];
+        if (!all) return;
+        g.stepRows = R.filterStepRows(all, $scope.facet, $scope.filter.q);
+        g.stepsHidden = all.length - g.stepRows.length;
+      });
+      snapshot();
+      // Searching is itself a drill-down: if the filter narrowed the tree to a
+      // handful of runs, open them rather than making the user click again.
+      // Gated on `reopen` so a background rebuild, which re-runs this with the
+      // same query, cannot re-open a run the user closed after searching.
+      if ((!opts || opts.reopen !== false) && $scope.anyFilter() && $scope.treeView.length <= 3) {
+        $scope.treeView.forEach(function (g) { $scope.openGroup[g.name] = true; });
+      }
       if ($scope.selectedName) resolveSelected();
     }
     $scope.applyFilter = applyFilter;
+
+    // ---- facet filters ---------------------------------------------------
+    $scope.facetToggle = function (axis, value) {
+      var m = $scope.facet[axis];
+      if (!m) return;
+      if (m[value]) delete m[value]; else m[value] = true;
+      applyFilter();
+    };
+    $scope.facetOn = function (axis, value) { return !!($scope.facet[axis] || {})[value]; };
+    $scope.facetCount = function (axis) {
+      return Object.keys($scope.facet[axis] || {}).length;
+    };
+    $scope.facetClear = function (axis) { $scope.facet[axis] = {}; applyFilter(); };
+    /** Only the first FACET_PEEK chips are drawn until an axis is opened.
+     *  Eighty run-group chips stacked above the list is the wall this widget
+     *  exists to not be -- but an axis with something SELECTED always draws in
+     *  full, because a hidden active chip is a filter the user cannot see or
+     *  undo. */
+    $scope.facetShown = function (axis) {
+      var all = $scope.vocab[axis] || [];
+      if ($scope.facetOpen[axis] || $scope.facetCount(axis)) return all;
+      return all.slice(0, $scope.FACET_PEEK);
+    };
+    $scope.facetMore = function (axis) {
+      return Math.max(0, ($scope.vocab[axis] || []).length - $scope.FACET_PEEK);
+    };
+    $scope.facetCollapsible = function (axis) {
+      return !$scope.facetCount(axis) && $scope.facetMore(axis) > 0;
+    };
+    $scope.facetExpand = function (axis) {
+      $scope.facetOpen[axis] = !$scope.facetOpen[axis];
+    };
+
+    // ---- tag filter ------------------------------------------------------
+    $scope.toggleTag = function (t) {
+      $scope.tagFilter[t] = !$scope.tagFilter[t];
+      if (!$scope.tagFilter[t]) delete $scope.tagFilter[t];
+      applyFilter();
+    };
+    $scope.tagActive = function (t) { return !!$scope.tagFilter[t]; };
+    $scope.clearTags = function () { $scope.tagFilter = {}; applyFilter(); };
+    $scope.activeTags = function () { return Object.keys($scope.tagFilter); };
+
+    /** Change the window the run list covers. This re-FETCHES, because the
+     *  date filter is applied by the server -- narrowing client-side would
+     *  still pull every run on the box and then hide most of them. */
+    $scope.setRange = function (id) {
+      if (!R.rangeById(id) || id === $scope.range) return;
+      $scope.range = id;
+      // Background, so changing the range never blanks the page.
+      $scope.load({ background: true });
+    };
+    $scope.rangeLabel = function () { return R.rangeLabel($scope.range); };
 
     // ---- selection (console layout) ---------------------------------------
     // Selecting by NAME, not by object reference: every rebuild produces new row
@@ -269,17 +791,82 @@
       if (now !== before) applyFilter();
     });
 
-    $scope.load = function () {
-      $scope.loading = true;
-      $scope.error = null;
+    /** `load({background: true})` refreshes IN PLACE: the current page keeps
+     *  rendering until the new data is ready, then the rows update through
+     *  their `track by` identities. A background load never blanks the body,
+     *  never collapses what is open, and never drops the phase lists -- it
+     *  re-reads the open ones and swaps each array when its answer lands.
+     *
+     *  The first load, and only the first, is allowed to show the empty state:
+     *  there is genuinely nothing to render yet. */
+    $scope.load = function (opts) {
+      var background = !!(opts && opts.background) && !!$scope.generatedAt;
+      if (background) {
+        $scope.refreshing = true;
+      } else {
+        $scope.loading = true;
+        $scope.error = null;
+        $scope.phases = {};
+        $scope.phaseState = {};
+        $scope.phaseError = {};
+        $scope.phasePending = {};
+        $scope.stepRows = {};
+        $scope.stepState = {};
+        $scope.stepError = {};
+      }
       fetchAll().then(function (res) {
-        build(res);
+        build(res, { background: background });
         $scope.loading = false;
+        $scope.refreshing = false;
+        $scope.refreshError = "";
+        if (background) refreshOpenPhases();
       }).catch(function (err) {
-        $scope.error = describe(err);
+        $scope.refreshing = false;
         $scope.loading = false;
+        // A failed BACKGROUND read must not replace a good page with an error
+        // panel. The numbers on screen were true a minute ago and are still
+        // the best answer available; say the refresh failed and leave them.
+        if (background) $scope.refreshError = "Refresh failed (" + describe(err) + "). Showing the last good read.";
+        else $scope.error = describe(err);
       });
     };
+    $scope.refresh = function () { $scope.load({ background: true }); };
+
+    /** Re-read the phase lists that are currently OPEN, and only those. Each
+     *  swaps its own array when it arrives, so an unchanged run redraws to the
+     *  identical DOM (the `track by` on the phase key holds the nodes) and a
+     *  changed one updates just the steps that moved. */
+    function refreshOpenPhases() {
+      // Only runs that are STILL MOVING. A completed run's steps are immutable
+      // -- re-reading them every minute is a query per open device that can
+      // only ever return the same answer. On a board where most runs are
+      // finished this is the difference between a refresh costing eight
+      // queries and costing four.
+      var live = {};
+      ($scope.tree || []).forEach(function (g) {
+        if (g.verdict === "running" || g.running) live[g.name] = true;
+      });
+      // Same rule for the run-level step lists: a finished run's steps are
+      // immutable, so re-reading them on a timer can only ever return what is
+      // already on screen.
+      // Iterated over runsVIEW, not `runs`: the verdict is computed in
+      // withFacts, on the filtered copies, so `runs` entries do not carry one
+      // and every test against it would silently read undefined.
+      ($scope.runsView || []).forEach(function (g) {
+        if (!$scope.openGroup[g.name]) return;
+        if (g.verdict === "running" || g.running || live[g.name]) {
+          loadGroupSteps(g, { force: true });
+        }
+      });
+      Object.keys($scope.openDevice).forEach(function (k) {
+        if (!$scope.openDevice[k]) return;
+        var cut = k.indexOf("::");
+        if (cut < 0) return;
+        var gname = k.slice(0, cut);
+        if (!live[gname]) return;
+        loadPhases({ name: gname }, { name: k.slice(cut + 2) }, { force: true });
+      });
+    }
 
     function describe(err) {
       if (!err) return "Unknown error.";
@@ -294,16 +881,138 @@
       applyFilter();
     };
     $scope.verdictActive = function (v) { return !!$scope.verdictFilter[v]; };
+    $scope.anyFacet = function () {
+      for (var i = 0; i < FACET_IDS.length; i++) {
+        if (Object.keys($scope.facet[FACET_IDS[i]] || {}).length) return true;
+      }
+      return false;
+    };
     $scope.anyFilter = function () {
-      return !!($scope.filter.q || Object.keys($scope.verdictFilter).length);
+      return !!($scope.filter.q || Object.keys($scope.verdictFilter).length ||
+                Object.keys($scope.tagFilter).length || $scope.anyFacet());
     };
     $scope.clearFilters = function () {
-      $scope.filter.q = ""; $scope.verdictFilter = {}; applyFilter();
+      $scope.filter.q = ""; $scope.verdictFilter = {}; $scope.tagFilter = {};
+      $scope.facet = blankFacets();
+      applyFilter();
     };
     $scope.toggleExpand = function (name) { $scope.expanded[name] = !$scope.expanded[name]; };
     $scope.expandAll = function () {
       var open = $scope.devices.some(function (d) { return !$scope.expanded[d.name]; });
       $scope.devices.forEach(function (d) { $scope.expanded[d.name] = open; });
+    };
+
+    // ---- groups layout: expand, drill, deep-link --------------------------
+    $scope.isGroupOpen = function (g) { return !!(g && $scope.openGroup[g.name]); };
+    $scope.toggleGroup = function (g) {
+      if (!g) return;
+      // Explicit false, not delete: autoExpand() reads it to tell "never
+      // touched" from "the user closed this".
+      $scope.openGroup[g.name] = !$scope.openGroup[g.name];
+      if ($scope.openGroup[g.name]) loadGroupSteps(g);
+      snapshot();
+    };
+    $scope.expandAllGroups = function () {
+      var rows = $scope.isLayout("groups") ? ($scope.runsView || []) : ($scope.treeView || []);
+      var open = rows.some(function (g) { return !$scope.openGroup[g.name]; });
+      rows.forEach(function (g) {
+        $scope.openGroup[g.name] = open;
+        if (open) loadGroupSteps(g);
+      });
+    };
+
+    function phaseKey(g, d) { return (g && g.name ? g.name : g) + "::" + (d && d.name ? d.name : d); }
+    $scope.phaseKey = phaseKey;
+
+    $scope.isDeviceOpen = function (g, d) { return !!$scope.openDevice[phaseKey(g, d)]; };
+    $scope.toggleDevice = function (g, d) {
+      var k = phaseKey(g, d);
+      $scope.openDevice[k] = !$scope.openDevice[k];
+      if (!$scope.openDevice[k]) return;
+      // Already warm from the prefetch: show it, no request, no spinner.
+      if ($scope.phaseState[k] === "ok") return;
+      // A quiet prefetch is in flight (it left no state behind on purpose).
+      // Mark it loading so the row says so, and let the in-flight promise
+      // land -- re-issuing the same query would just double the traffic.
+      if ($scope.phasePending[k]) { $scope.phaseState[k] = "loading"; return; }
+      loadPhases(g, d);
+      snapshot();
+    };
+
+    /** Fetch (once) and cache the phase list for one device in one run.
+     *  Cached on the key, not the row, so it survives a rebuild; a manual
+     *  Refresh clears it, because a running device's phases go stale. */
+    function loadPhases(g, d, opts) {
+      var k = phaseKey(g, d);
+      var force = !!(opts && opts.force);
+      var quiet = !!(opts && opts.quiet);
+      if ($scope.phaseState[k] === "loading") return;
+      if ($scope.phaseState[k] === "ok" && !force) return;
+      // A forced re-read keeps the CURRENT list rendered while it runs, and a
+      // prefetch has nothing rendered to disturb. Setting "loading" in either
+      // case would swap the steps for a spinner -- the flash again, one level
+      // down -- or draw one under a row nobody has opened.
+      if (!force && !quiet) { $scope.phaseState[k] = "loading"; }
+      $scope.phasePending[k] = true;
+      $scope.phaseError[k] = "";
+      // The RUN is now part of the query, so what comes back is already this
+      // run's steps and must NOT be re-filtered client-side. That re-filter
+      // would reject all of them: it compares against `stepGroup`, which falls
+      // back to the bare `ztpfGroup` string once the relation is dropped from
+      // the projection -- and `ztpfGroup` holds a different identifier
+      // entirely (an `add-...` batch id, not the run group name). Filtering on
+      // it here would render "no steps" for every device on the box.
+      fetchPhases(d.name, g.name).then(function (steps) {
+        $scope.phasePending[k] = false;
+        $scope.phases[k] = R.phaseRows(steps || []);
+        $scope.phaseState[k] = "ok";
+        // Park it: a remount should not have to re-fetch an open run's steps.
+        snapshot();
+      }).catch(function (err) {
+        $scope.phasePending[k] = false;
+        // Same rule as the page: a failed refresh leaves the last good list up.
+        if (force && $scope.phases[k]) return;
+        // A prefetch that fails is silent -- nothing is on screen to fail, and
+        // the click that follows will retry it through the normal path.
+        if (quiet) { $scope.phaseState[k] = null; return; }
+        $scope.phaseState[k] = "error";
+        $scope.phaseError[k] = describe(err);
+      });
+    }
+    $scope.loadPhases = loadPhases;
+    $scope.retryPhases = function (g, d) {
+      var k = phaseKey(g, d);
+      $scope.phaseState[k] = null;
+      loadPhases(g, d);
+    };
+    // ONE shared empty array, never a fresh `[]`. An ng-repeat whose expression
+    // returns a new array every digest never lets the digest settle
+    // ($rootScope:infdig) -- and an aborted digest stops applying ng-class, so
+    // the failure turns up as missing colours, not as an error anyone sees.
+    var NO_PHASES = [];
+    $scope.phasesFor = function (g, d) { return $scope.phases[phaseKey(g, d)] || NO_PHASES; };
+    $scope.phaseStatus = function (g, d) { return $scope.phaseState[phaseKey(g, d)]; };
+    $scope.phaseMessage = function (g, d) { return $scope.phaseError[phaseKey(g, d)]; };
+
+    // ---- deep links -------------------------------------------------------
+    // The view-panel route is the same one ztpAutomationGraph deep-links to.
+    // A row with no uuid gets NO link rather than a dead one -- an href that
+    // 404s reads as a broken widget, an absent one reads as a record we did
+    // not fetch.
+    function recordUrl(module, id) {
+      return id ? "/modules/view-panel/" + module + "/" + id : "";
+    }
+    $scope.deviceUrl = function (d) { return recordUrl(DEVICE_MODULE, d && d.uuid); };
+    $scope.groupUrl = function (g) { return recordUrl(GROUP_MODULE, g && g.uuid); };
+    $scope.stepUrl = function (p) { return recordUrl(STEP_MODULE, p && p.uuid); };
+    /** Open a record. Takes the click event so the row's own expand handler
+     *  does not also fire -- a link that expands the thing you are leaving is
+     *  the kind of detail that makes a page feel unfinished. */
+    $scope.openRecord = function (url, $event) {
+      if ($event) { $event.preventDefault(); $event.stopPropagation(); }
+      if (!url) return;
+      if ($scope.config.openInNewTab) $window.open(url, "_blank");
+      else $window.location.href = url;
     };
 
     $scope.verdictClass = function (v) { return "verdict-" + (v || "no-data"); };
@@ -342,6 +1051,15 @@
     };
     $scope.exportFailuresCsv = function () {
       download(stampName("failures", "csv"), R.csvFailures($scope.devices));
+    };
+    $scope.exportGroupDevicesCsv = function () {
+      download(stampName("runs", "csv"), R.csvGroupDevices($scope.treeView));
+    };
+    /** The expanded step lists, exactly as filtered. Only runs that are OPEN
+     *  have their steps fetched, so this exports what is on screen rather
+     *  than silently firing a query per run in the window. */
+    $scope.exportRunStepsCsv = function () {
+      download(stampName("run-steps", "csv"), R.csvRunSteps($scope.runsView));
     };
     $scope.exportRunGroupsCsv = function () {
       download(stampName("rungroups", "csv"), R.csvRunGroups($scope.groups));
@@ -398,7 +1116,7 @@
       // of its steps on the way to failing.
       [["Devices", k.devices], ["Failed", k.devicesFailed],
        ["In progress", k.devicesRunning], ["Queued", k.devicesPending],
-       ["Devices upgraded", (k.deviceSuccessRate || 0) + "%"],
+       ["Devices complete", (k.deviceSuccessRate || 0) + "%"],
        ["Run groups", k.runGroups],
        ["Avg run time", k.avgRuntime || "--"]].forEach(function (p) {
         h.push('<div class="kpi"><div class="n">' + esc(p[1]) + '</div><div class="l">' +
@@ -519,11 +1237,27 @@
     var secs = Number($scope.config.refreshSecs) || 0;
     if (secs > 0) {
       timer = $window.setInterval(function () {
-        $scope.$applyAsync($scope.load);
+        // BACKGROUND, always. A timer that calls the foreground load blanks the
+        // widget on every tick -- the page flashes, every open run collapses,
+        // and the phase list you were reading is thrown away, all to redraw
+        // numbers that usually did not change.
+        $scope.$applyAsync(function () { $scope.load({ background: true }); });
       }, Math.max(15, secs) * 1000);
     }
-    $scope.$on("$destroy", function () { if (timer) $window.clearInterval(timer); });
+    // Park the state on the way out, so the instance the dashboard builds a
+    // moment later has something to paint. $destroy is the only hook that
+    // fires on a tile teardown.
+    $scope.$on("$destroy", function () {
+      if (timer) $window.clearInterval(timer);
+      if ($scope.generatedAt) snapshot();
+    });
 
-    $scope.load();
+    // A remount paints the previous page immediately and re-reads behind it;
+    // a genuine first load shows the loader, because there is nothing to show.
+    if (restore()) {
+      $scope.load({ background: true });
+    } else {
+      $scope.load();
+    }
   }
 })();

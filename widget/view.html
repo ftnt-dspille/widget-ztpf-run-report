@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.11/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.16/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -19,16 +19,24 @@
    charts -- so a fleet that was merely QUEUED looked as alarming as one that
    had failed. Here colour carries exactly one meaning:
        red   = a device needs a human      grey  = waiting, nothing wrong
-       blue  = moving on its own           green = upgraded, done
+       blue  = moving on its own           green = complete, done
    And the ramp is real (11/13/16/28/44): the old template was 11-12px for
    almost everything, so nothing on it could be scanned first. */
 .ztp-rr {
   --rr-fail: #f2555a; --rr-run: #38bdf8; --rr-wait: #5b6673; --rr-ok: #35c98a;
+  /* Exceptions are their own state: the step RAN, and what it produced is
+     worth reading. Amber, so it never reads as a failure and never
+     disappears into the completed green. */
+  --rr-exc: #f0a63a;
   --rr-accent: #2aa8c9;
   --rr-line: rgba(128,128,128,.22); --rr-line-2: rgba(128,128,128,.4);
   --rr-fill: rgba(128,128,128,.05); --rr-hover: rgba(128,128,128,.1);
-  --rr-t-micro: 11px; --rr-t-body: 13px; --rr-t-lead: 16px;
-  --rr-t-num: 28px; --rr-t-hero: 44px;
+  /* Sized for a DASHBOARD, read at desk distance across a wide monitor, not
+     for a cramped side panel. The old ramp bottomed out at 11px, which is
+     where the "tiny text" came from -- and 11px does not get more readable
+     just because there are 2000 pixels of room for it. */
+  --rr-t-micro: 12px; --rr-t-body: 14px; --rr-t-lead: 18px;
+  --rr-t-num: 26px; --rr-t-hero: 40px;
   box-sizing: border-box; width: 100%;
   font-family: "Helvetica Neue", Arial, sans-serif; color: inherit;
   font-size: var(--rr-t-body);
@@ -36,7 +44,10 @@
 .ztp-rr *, .ztp-rr *:before, .ztp-rr *:after { box-sizing: border-box; }
 .ztp-rr .rr-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 0 0 10px; border-bottom: 1px solid var(--rr-line); }
 .ztp-rr .rr-title { font-size: var(--rr-t-lead); font-weight: 600; margin: 0; display: flex; align-items: center; gap: 10px; }
-.ztp-rr .rr-when { font-size: var(--rr-t-micro); opacity: .6; font-weight: 400; }
+.ztp-rr .rr-when { font-size: var(--rr-t-micro); opacity: .6; font-weight: 400; transition: opacity .2s; }
+/* A background refresh in flight. Opacity only -- no inserted node, no size
+   change, nothing that can reflow the header. */
+.ztp-rr .rr-when.stale { opacity: .3; }
 .ztp-rr .rr-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .ztp-rr .rr-btn { border: 1px solid var(--rr-line-2); background: transparent; color: inherit; border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
 .ztp-rr .rr-btn:hover { background: var(--rr-hover); }
@@ -50,29 +61,38 @@
 .ztp-rr .rr-seg button:hover { background: var(--rr-hover); }
 .ztp-rr .rr-seg button.on { background: var(--rr-accent); color: #fff; font-weight: 600; }
 
+/* headline + KPI strip share one row once there is room for both. Below
+   1100px they stack, exactly as before. */
+.ztp-rr .rr-top { display: flex; gap: 12px; align-items: stretch; margin: 12px 0; flex-wrap: wrap; }
+.ztp-rr .rr-top > .rr-headline { flex: 1 1 420px; margin: 0; }
+.ztp-rr .rr-top > .rr-kpis { flex: 2 1 560px; margin: 0; }
+
 /* headline */
-.ztp-rr .rr-headline { display: flex; gap: 18px; align-items: flex-start; margin: 16px 0 4px; padding: 16px 18px; border-radius: 8px; border: 1px solid var(--rr-line); background: var(--rr-fill); border-left-width: 4px; }
+.ztp-rr .rr-headline { display: flex; gap: 16px; align-items: center; margin: 16px 0 4px; padding: 12px 16px; border-radius: 8px; border: 1px solid var(--rr-line); background: var(--rr-fill); border-left-width: 4px; }
 .ztp-rr .rr-headline.lvl-failed { border-left-color: var(--rr-fail); background: rgba(242,85,90,.07); }
 .ztp-rr .rr-headline.lvl-running { border-left-color: var(--rr-run); background: rgba(56,189,248,.07); }
 .ztp-rr .rr-headline.lvl-healthy { border-left-color: var(--rr-ok); background: rgba(53,201,138,.07); }
 .ztp-rr .rr-headline.lvl-none { border-left-color: var(--rr-wait); }
 .ztp-rr .rr-headline .hl-n { font-size: var(--rr-t-hero); font-weight: 700; line-height: 1; letter-spacing: -.02em; }
 .ztp-rr .rr-headline .hl-body { flex: 1; min-width: 200px; }
-.ztp-rr .rr-headline .hl-text { font-size: 20px; font-weight: 600; line-height: 1.25; }
+.ztp-rr .rr-headline .hl-text { font-size: 19px; font-weight: 600; line-height: 1.25; }
 .ztp-rr .rr-headline .hl-detail { font-size: var(--rr-t-body); opacity: .75; margin-top: 5px; }
 .ztp-rr .rr-headline .hl-cta { margin-top: 10px; }
 .ztp-rr .lvl-failed .hl-n { color: var(--rr-fail); }
 .ztp-rr .lvl-running .hl-n { color: var(--rr-run); }
 .ztp-rr .lvl-healthy .hl-n { color: var(--rr-ok); }
 
-/* KPI strip */
-.ztp-rr .rr-kpis { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0; }
-.ztp-rr .rr-kpi { flex: 1; min-width: 108px; border: 1px solid var(--rr-line); border-radius: 6px; padding: 10px 12px; background: var(--rr-fill);
+/* KPI strip. A GRID, not a stretch-flex: with `flex: 1` seven tiles on a wide
+   dashboard each inflate to ~270px of mostly padding. auto-fit with a sane max
+   keeps them tile-sized and lets them wrap to a second row, which is denser
+   and stays readable at any width. */
+.ztp-rr .rr-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin: 14px 0; align-content: start; }
+.ztp-rr .rr-kpi { min-width: 0; border: 1px solid var(--rr-line); border-radius: 6px; padding: 8px 11px; background: var(--rr-fill);
   /* margin:0 is load-bearing -- the platform ships Bootstrap, and any
      generic modifier class we add here inherits its box rules. */
   margin: 0; }
 .ztp-rr .rr-kpi .n { font-size: var(--rr-t-num); font-weight: 700; line-height: 1; letter-spacing: -.02em; }
-.ztp-rr .rr-kpi .l { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; opacity: .65; margin-top: 5px; }
+.ztp-rr .rr-kpi .l { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; opacity: .65; margin-top: 4px; line-height: 1.25; }
 /* NOT `.alert` -- that is Bootstrap's, and the platform theme gives it
    `margin-bottom: 20px`, which shrank this tile relative to its
    siblings in the flex row. Namespaced so nothing leaks in. */
@@ -113,6 +133,39 @@
 .ztp-rr .chip { border: 1px solid var(--rr-line-2); border-radius: 20px; padding: 3px 11px; font-size: var(--rr-t-micro); cursor: pointer; background: transparent; color: inherit; display: inline-flex; align-items: center; gap: 5px; }
 .ztp-rr .chip.on { background: var(--rr-accent); border-color: var(--rr-accent); color: #fff; }
 .ztp-rr .chip .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+
+/* The range picker reads as ONE control, not five loose chips, so the eye can
+   tell "pick a window" from the verdict chips beside it. */
+.ztp-rr .rr-range { display: inline-flex; border: 1px solid var(--rr-line-2); border-radius: 20px; overflow: hidden; }
+.ztp-rr .chip.rr-rchip { border: 0; border-radius: 0; padding: 3px 10px; }
+.ztp-rr .chip.rr-rchip + .chip.rr-rchip { border-left: 1px solid var(--rr-line-2); }
+.ztp-rr .chip.rr-rchip.on { background: var(--rr-accent); color: #fff; }
+
+/* TAGS.
+   A tag is an identifier, so it gets the mono face and a squared-off chip --
+   deliberately NOT the pill shape a verdict uses. Verdict and tag answer
+   different questions and sit on the same row; if they looked alike the run
+   row would read as one undifferentiated stream of badges.
+   `own` (the run's own tag, its wave) is solid, `dev` (a tag carried by a
+   device inside the run) is outlined. */
+.ztp-rr .rr-tagbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+.ztp-rr .rr-tagbar .tb-label { font-size: var(--rr-t-micro); text-transform: uppercase; letter-spacing: .06em; opacity: .55; margin-right: 2px; }
+.ztp-rr .tag-chip { font-family: var(--rr-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; line-height: 1.5; border: 1px solid var(--rr-line-2); background: transparent; color: inherit; border-radius: 4px; padding: 1px 7px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ztp-rr .tag-chip:hover { border-color: var(--rr-accent); }
+.ztp-rr .tag-chip.on { background: var(--rr-accent); border-color: var(--rr-accent); color: #fff; }
+.ztp-rr .tag-chip .tc-n { font-size: 10px; opacity: .6; }
+.ztp-rr .tag-chip.on .tc-n { opacity: .85; }
+.ztp-rr .tag-chip.t-own { background: var(--rr-line); border-color: var(--rr-line-2); font-weight: 600; }
+.ztp-rr .tag-chip.t-own.on { background: var(--rr-accent); color: #fff; }
+.ztp-rr .tag-chip.t-dev { border-style: dashed; }
+.ztp-rr .tag-chip.t-dev.on { border-style: solid; }
+
+/* On the rows themselves tags must never push the numbers off the line, so
+   they get their own shrinkable track and clip rather than wrap. */
+.ztp-rr .run-tags, .ztp-rr .dev-tags { display: flex; gap: 4px; align-items: center; flex-wrap: nowrap; overflow: hidden; min-width: 0; flex-shrink: 1; }
+.ztp-rr .dev-tags .tag-chip { font-size: 10px; padding: 0 5px; max-width: 120px; }
+
+.ztp-rr .rr-state-cta { margin-top: 12px; display: flex; gap: 8px; justify-content: center; }
 .ztp-rr .rr-count { font-size: var(--rr-t-micro); opacity: .6; margin-left: auto; }
 
 /* CONSOLE layout: fleet rail + detail pane */
@@ -162,7 +215,7 @@
 .ztp-rr .rr-tablewrap { border: 1px solid var(--rr-line); border-radius: 8px; overflow: hidden; background: var(--rr-fill); }
 .ztp-rr .rr-tablewrap.scroll { overflow-x: auto; }
 .ztp-rr table { width: 100%; border-collapse: collapse; font-size: var(--rr-t-body); }
-.ztp-rr th, .ztp-rr td { padding: 11px 14px; text-align: left; border-bottom: 1px solid rgba(128,128,128,.14); }
+.ztp-rr th, .ztp-rr td { padding: 9px 14px; text-align: left; border-bottom: 1px solid rgba(128,128,128,.14); }
 .ztp-rr thead th { position: sticky; top: 0; z-index: 1; background: rgba(128,128,128,.09); backdrop-filter: blur(6px); }
 .ztp-rr th { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; opacity: .7; font-weight: 700; white-space: nowrap; }
 .ztp-rr tbody tr:last-child td { border-bottom: 0; }
@@ -183,7 +236,56 @@
 .ztp-rr .verdict-running { background: rgba(56,189,248,.15); color: var(--rr-run); }
 .ztp-rr .verdict-pending { background: rgba(128,128,128,.16); color: var(--rr-wait); }
 .ztp-rr .verdict-healthy { background: rgba(53,201,138,.15); color: var(--rr-ok); }
+.ztp-rr .verdict-exception { background: rgba(240,166,58,.16); color: var(--rr-exc); }
 .ztp-rr .verdict-no-data { background: rgba(128,128,128,.15); opacity: .8; }
+.ztp-rr .num-warn { color: var(--rr-exc); font-weight: 700; }
+.ztp-rr .rr-kpi.rr-warnk { border-color: rgba(240,166,58,.5); background: rgba(240,166,58,.08); }
+.ztp-rr .rr-kpi.rr-warnk .n { color: var(--rr-exc); }
+
+/* ---- time scale: its own row, above everything it governs ---------- */
+.ztp-rr .rr-timescale { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 10px;
+  padding: 6px 8px; border: 1px solid var(--rr-line); border-radius: 6px; background: var(--rr-fill); }
+.ztp-rr .rr-timescale .ts-label { font-size: var(--rr-t-micro); text-transform: uppercase; letter-spacing: .06em; opacity: .55; margin-right: 4px; }
+.ztp-rr .rr-timescale .ts-note { font-size: var(--rr-t-micro); opacity: .55; margin-left: auto; }
+.ztp-rr .rr-timescale .chip.rr-rchip { border: 1px solid var(--rr-line-2); border-radius: 20px; padding: 3px 11px; }
+.ztp-rr .rr-timescale .chip.rr-rchip + .chip.rr-rchip { border-left: 1px solid var(--rr-line-2); }
+
+/* ---- the facet panel ----------------------------------------------- */
+/* One ROW per axis, with the label in a fixed gutter. A wrapping
+   vocabulary then wraps inside its own axis instead of pushing the next
+   label out of alignment, which is what makes six stacked axes scannable
+   rather than one long ribbon of chips. */
+.ztp-rr .rr-facets { border: 1px solid var(--rr-line); border-radius: 6px; padding: 4px 8px; margin: 0 0 10px; }
+.ztp-rr .rr-facet { display: flex; gap: 8px; align-items: baseline; padding: 5px 0; }
+.ztp-rr .rr-facet + .rr-facet { border-top: 1px solid var(--rr-line); }
+.ztp-rr .rr-facet .fc-label { flex: 0 0 116px; font-size: var(--rr-t-micro); text-transform: uppercase;
+  letter-spacing: .06em; opacity: .55; }
+.ztp-rr .rr-facet .fc-chips { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; min-width: 0; }
+.ztp-rr .fc-chip { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ztp-rr .fc-chip .fc-n { font-size: 10px; opacity: .55; }
+.ztp-rr .fc-chip.on .fc-n { opacity: .85; }
+.ztp-rr .fc-more { border: 0; background: transparent; color: var(--rr-accent); cursor: pointer;
+  font-size: var(--rr-t-micro); padding: 2px 4px; text-decoration: underline; }
+.ztp-rr .rr-facet-empty { font-size: var(--rr-t-micro); opacity: .55; padding: 6px 0; }
+
+/* ---- the step table under an expanded run --------------------------- */
+.ztp-rr table.rr-steps { width: 100%; border-collapse: collapse; font-size: var(--rr-t-micro); }
+.ztp-rr table.rr-steps th { text-align: left; font-weight: 600; text-transform: uppercase; letter-spacing: .05em;
+  font-size: 10px; opacity: .55; padding: 4px 8px; border-bottom: 1px solid var(--rr-line); }
+.ztp-rr table.rr-steps td { padding: 3px 8px; border-bottom: 1px solid rgba(128,128,128,.12); vertical-align: top; }
+.ztp-rr table.rr-steps tr.bad td { background: rgba(242,85,90,.07); }
+.ztp-rr table.rr-steps tr.flagged td { background: rgba(240,166,58,.07); }
+.ztp-rr table.rr-steps .c-n, .ztp-rr table.rr-steps .c-t { width: 1%; white-space: nowrap; text-align: right; }
+.ztp-rr table.rr-steps .c-dev, .ztp-rr table.rr-steps .c-st, .ztp-rr table.rr-steps .c-exc { width: 1%; white-space: nowrap; }
+.ztp-rr table.rr-steps .st-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
+/* A cell you can click to filter by it. Styled as text, not as a button:
+   a table of forty buttons reads as a toolbar. */
+.ztp-rr .cell-filter { border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer;
+  font: inherit; text-align: left; border-bottom: 1px dotted transparent; }
+.ztp-rr .cell-filter:hover { border-bottom-color: var(--rr-accent); color: var(--rr-accent); }
+.ztp-rr .cell-filter.on { color: var(--rr-accent); font-weight: 700; }
+.ztp-rr .cell-filter.warn { color: var(--rr-exc); }
+.ztp-rr .rr-hidden { font-size: var(--rr-t-micro); opacity: .6; padding: 6px 8px; }
 .ztp-rr .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--rr-t-micro); }
 .ztp-rr .fail-detail { background: rgba(242,85,90,.05); }
 .ztp-rr .fail-detail table { font-size: var(--rr-t-micro); }
@@ -203,6 +305,122 @@
   .ztp-rr .rr-rail { flex-basis: 100%; max-height: 220px; }
   .ztp-rr .rr-headline { flex-wrap: wrap; }
 }
+/* RUNS layout: run group -> device -> phase.
+   Nesting is carried by a left border and one indent per level, not by boxes
+   inside boxes -- three nested panels at three border radii is the thing that
+   made the old drill-down read as clutter. Each level keeps the same verdict
+   colour vocabulary as everything else: red = act, blue = moving, grey =
+   waiting, green = done. */
+.ztp-rr .rr-run { border: 1px solid var(--rr-line); border-left: 3px solid var(--rr-wait); border-radius: 8px; margin-bottom: 10px; background: var(--rr-fill); overflow: hidden; }
+.ztp-rr .rr-run.v-failed { border-left-color: var(--rr-fail); }
+.ztp-rr .rr-run.v-running { border-left-color: var(--rr-run); }
+.ztp-rr .rr-run.v-healthy { border-left-color: var(--rr-ok); }
+.ztp-rr .rr-run.v-pending { border-left-color: var(--rr-wait); }
+.ztp-rr .rr-run.open { background: transparent; }
+
+.ztp-rr .run-head { display: flex; align-items: baseline; gap: 12px; padding: 9px 14px; cursor: pointer; flex-wrap: wrap; }
+.ztp-rr .run-head:hover { background: var(--rr-hover); }
+/* Name and date on one line -- a second row per run bought nothing. */
+.ztp-rr .run-id { display: flex; align-items: baseline; gap: 10px; min-width: 250px; }
+.ztp-rr .run-name { font-size: var(--rr-t-body); font-weight: 700; }
+.ztp-rr .run-when { font-size: var(--rr-t-micro); opacity: .55; white-space: nowrap; }
+/* NOT `.caret` -- that is BOOTSTRAP's, and the platform ships it: Bootstrap
+   draws its own triangle out of borders, so every disclosure arrow rendered
+   TWICE, a glyph and a border-triangle, rotating together. Same class of leak
+   the `.rr-alert` note above describes.
+   The caret ROTATES rather than swapping glyphs: a swap reflows the row by a
+   pixel or two on every open, which reads as a twitch. */
+.ztp-rr .rr-caret { flex: 0 0 auto; display: inline-block; font-size: 11px; opacity: .55; transition: transform .12s; transform: rotate(0deg); width: 10px; }
+.ztp-rr .rr-caret.on { transform: rotate(90deg); opacity: .9; }
+/* CAPPED. Stretched across a wide dashboard this became a 1200px band
+   carrying one bit of information ("all green"), and it pushed the numbers
+   that actually matter off to the far edge. 300px says the same thing. */
+.ztp-rr .run-bar { flex: 0 1 300px; min-width: 120px; height: 9px; align-self: center; border-radius: 3px; overflow: hidden; display: flex; background: rgba(128,128,128,.18); }
+/* Facts and the link hug the right edge, so every run row reads as a table
+   with a left half and a right half instead of content adrift in whitespace. */
+.ztp-rr .run-nums { margin-left: auto; }
+.ztp-rr .run-bar .bar-seg { align-self: stretch; }
+.ztp-rr .run-nums { font-size: var(--rr-t-micro); display: flex; align-items: baseline; gap: 5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ztp-rr .run-nums b { font-size: var(--rr-t-body); font-weight: 700; }
+/* The count and its denominator are ONE token -- the row's flex gap belongs
+   between facts, not inside "4/4 devices". */
+.ztp-rr .run-nums .run-count { display: inline-flex; align-items: baseline; gap: 0; }
+.ztp-rr .dim { opacity: .55; }
+
+/* Deep links. Styled as quiet text, not buttons: there is one on every row at
+   every level, and forty buttons down a page is a toolbar, not a table. */
+.ztp-rr .rr-link { font-size: var(--rr-t-micro); color: var(--rr-accent); text-decoration: none; white-space: nowrap; border-bottom: 1px solid transparent; cursor: pointer; }
+.ztp-rr .rr-link:hover { border-bottom-color: currentColor; }
+.ztp-rr .rr-link.dead { color: inherit; opacity: .35; cursor: default; }
+.ztp-rr .rr-link.dead:hover { border-bottom-color: transparent; }
+
+.ztp-rr .run-body { border-top: 1px solid var(--rr-line); padding: 4px 0 4px 26px; }
+
+/* LEVEL 2: one device in this run */
+.ztp-rr .dev-line { border-left: 2px solid var(--rr-line); }
+.ztp-rr .dev-line.v-failed { border-left-color: rgba(242,85,90,.5); }
+.ztp-rr .dev-line.v-running { border-left-color: rgba(56,189,248,.5); }
+.ztp-rr .dev-line.v-healthy { border-left-color: rgba(53,201,138,.45); }
+.ztp-rr .dev-line-head { display: flex; align-items: center; gap: 10px; padding: 7px 14px 7px 12px; cursor: pointer; flex-wrap: wrap; }
+.ztp-rr .dev-line-head:hover { background: var(--rr-hover); }
+.ztp-rr .dev-line .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+.ztp-rr .dl-name { font-weight: 700; font-size: var(--rr-t-body); }
+.ztp-rr .dl-sub { opacity: .6; }
+/* No max-width: the ribbon IS the device's run at a glance, and the space to
+   its right was empty anyway. Letting it take the slack turns a 200px smudge
+   into a readable per-step strip. */
+.ztp-rr .dl-ribbon { display: flex; gap: 2px; flex: 1 1 140px; min-width: 60px; }
+.ztp-rr .dl-ribbon i { flex: 1; height: 8px; border-radius: 2px; background: rgba(128,128,128,.2); }
+.ztp-rr .dl-nums { margin-left: auto; }
+.ztp-rr .dl-nums { font-size: var(--rr-t-micro); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ztp-rr .dl-fail { font-size: var(--rr-t-micro); color: var(--rr-fail); padding: 0 14px 7px 42px; margin-top: -3px; line-height: 1.4; }
+
+/* LEVEL 3: the phases. Numbered, because ZTP steps are ordered and the order
+   is the story -- which one it got to before it stopped.
+   COLUMNS, because a single column put one step name on the left of a 2000px
+   row and its status on the right, with 1500px of nothing in between, and an
+   11-step device then ran off the bottom of the screen. auto-fill wraps them
+   into as many columns as the width allows: 11 steps become three short
+   columns instead of eleven empty lines. The numbers carry the reading order.
+   Below ~700px it collapses back to one column on its own. */
+.ztp-rr .phases { padding: 2px 14px 10px 40px; }
+.ztp-rr .ph-list { list-style: none; margin: 4px 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 0 20px; }
+.ztp-rr .ph-list li { display: flex; align-items: flex-start; gap: 8px; padding: 5px 8px 5px 12px; font-size: 13px; position: relative; border-left: 2px solid var(--rr-line); }
+.ztp-rr .ph-list li .ph-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; margin-left: -17px; margin-top: 4px; box-shadow: 0 0 0 3px rgba(128,128,128,.08); }
+.ztp-rr .ph-list li .ph-n { flex: 0 0 18px; text-align: right; font-size: var(--rr-t-micro); opacity: .5; font-variant-numeric: tabular-nums; margin-top: 1px; }
+.ztp-rr .ph-list li .ph-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ztp-rr .ph-list li .ph-head { display: flex; align-items: baseline; gap: 8px; }
+.ztp-rr .ph-list li .ph-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ztp-rr .ph-list li .ph-meta { display: flex; align-items: baseline; gap: 8px; opacity: .75; }
+.ztp-rr .ph-list li .ph-meta .ph-trigger { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ztp-rr .ph-list li .ph-name { font-weight: 600; }
+.ztp-rr .ph-list li .ph-trigger { opacity: .5; }
+.ztp-rr .ph-list li .ph-msg { color: var(--rr-fail); font-size: var(--rr-t-micro); margin-top: 2px; line-height: 1.4; }
+/* The status word is redundant with the dot for every COMPLETE step -- it is
+   only news when something failed or is still moving. Dim the common case so
+   a column of finished steps reads as texture and the odd one out pops. */
+.ztp-rr .ph-list li .ph-status { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; font-weight: 700; white-space: nowrap; }
+.ztp-rr .ph-list li.ok .ph-status { opacity: .45; font-weight: 600; }
+.ztp-rr .ph-list li .ph-time { font-size: var(--rr-t-micro); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A completed step is context, not news: dimmed so the eye lands on the one
+   that failed and the one still running. */
+.ztp-rr .ph-list li.ok .ph-name { font-weight: 500; opacity: .75; }
+.ztp-rr .ph-list li.bad { background: rgba(242,85,90,.08); border-left-color: var(--rr-fail); border-radius: 0 4px 4px 0; }
+.ztp-rr .ph-list li.active { background: rgba(56,189,248,.08); border-left-color: var(--rr-run); border-radius: 0 4px 4px 0; }
+.ztp-rr .ph-state { font-size: var(--rr-t-micro); opacity: .6; padding: 10px 0 10px 14px; }
+.ztp-rr .ph-err { font-size: var(--rr-t-micro); color: var(--rr-fail); padding: 10px 0 10px 14px; display: flex; align-items: center; gap: 10px; }
+
+@media (max-width: 780px) {
+  .ztp-rr .rr-top { gap: 8px; }
+  .ztp-rr .run-id { flex-direction: column; align-items: flex-start; gap: 0; min-width: 160px; }
+  .ztp-rr .run-nums, .ztp-rr .dl-nums { margin-left: 0; }
+  .ztp-rr .run-bar { flex-basis: 100%; order: 9; }
+  .ztp-rr .run-body { padding-left: 10px; }
+  .ztp-rr .phases { padding-left: 20px; }
+  .ztp-rr .dl-ribbon { display: none; }
+}
+
 /* The on-screen widget is not what gets printed -- exportPdf() builds its own
    document. These rules only keep an accidental browser print readable. */
 @media print {
@@ -216,7 +434,12 @@
   <div class="rr-head">
     <h3 class="rr-title">
       {{ config.title }}
-      <span class="rr-when" data-ng-if="generatedAt && !loading">
+      <!-- The ONLY thing a background refresh is allowed to change up here.
+           An ng-if that inserts a "refreshing..." node would reflow the header
+           on every tick, which is the flash in miniature; a class that dims
+           text already on the page moves nothing. -->
+      <span class="rr-when" data-ng-if="generatedAt && !loading"
+            data-ng-class="{stale: refreshing}" data-testid="rr-generated">
         generated {{ generatedAt | date:'short' }}
       </span>
     </h3>
@@ -230,7 +453,10 @@
                 data-ng-click="setLayout(L.id)" title="{{ L.hint }}"
                 data-testid="rr-layout-{{L.id}}">{{ L.label }}</button>
       </span>
-      <button class="rr-btn" data-ng-click="load()" data-ng-disabled="loading"
+      <!-- Background, like the timer: a manual refresh should not blank the
+           page and collapse everything either. `loading` alone disables it --
+           `refreshing` would make the button flicker on every tick. -->
+      <button class="rr-btn" data-ng-click="refresh()" data-ng-disabled="loading"
               data-testid="rr-refresh">Refresh</button>
       <button class="rr-btn" data-ng-click="exportDevicesCsv()"
               data-ng-disabled="loading || !devices.length"
@@ -238,6 +464,12 @@
       <button class="rr-btn" data-ng-click="exportFailuresCsv()"
               data-ng-disabled="loading || !failures.length"
               data-testid="rr-csv-failures">CSV: failures</button>
+      <button class="rr-btn" data-ng-click="exportGroupDevicesCsv()"
+              data-ng-disabled="loading || !treeView.length"
+              data-testid="rr-csv-runs">CSV: runs</button>
+      <button class="rr-btn" data-ng-if="isLayout('groups')" data-ng-click="exportRunStepsCsv()"
+              data-ng-disabled="loading || !runsView.length"
+              data-testid="rr-csv-run-steps">CSV: steps</button>
       <button class="rr-btn" data-ng-click="exportRunGroupsCsv()"
               data-ng-disabled="loading || !groups.length"
               data-testid="rr-csv-groups">CSV: run groups</button>
@@ -251,65 +483,363 @@
 
   <div class="rr-error" data-ng-if="error" data-testid="rr-error">{{ error }}</div>
 
+  <!-- A failed BACKGROUND read says so without taking the page away: the
+       numbers under this banner were true at the timestamp in the header. -->
+  <div class="rr-warn" data-ng-if="refreshError && !error" data-testid="rr-refresh-error">{{ refreshError }}</div>
+
   <div data-ng-if="!loading && !error" data-testid="rr-body">
 
     <div class="rr-warn" data-ng-if="truncated" data-testid="rr-truncated">{{ truncated }}</div>
 
-    <!-- THE ANSWER, in every layout. The report is read to find out whether the
-         fleet needs a human, and that verdict should not have to be assembled
-         out of six KPI tiles and a donut. -->
-    <div class="rr-headline" data-ng-if="headline"
-         data-ng-class="'lvl-' + headline.level" data-testid="rr-headline">
-      <div class="hl-n" data-testid="rr-headline-n">{{ kpi.devicesFailed || kpi.devices }}</div>
-      <div class="hl-body">
-        <div class="hl-text" data-testid="rr-headline-text">{{ headline.text }}</div>
-        <div class="hl-detail" data-ng-if="headline.detail">{{ headline.detail }}</div>
-        <div class="hl-cta" data-ng-if="headline.focus">
-          <button class="rr-btn" data-ng-click="selectDevice(headline.focus); setLayout('console')"
-                  data-testid="rr-headline-cta">Open {{ headline.focus.name }}</button>
+    <!-- THE ANSWER plus the numbers behind it, on ONE row. They used to be two
+         full-width bands stacked: on a wide dashboard that is a 2000px banner
+         holding one sentence, then seven tiles each padded out to 270px. Side
+         by side they fill the width with content instead of air, and the fold
+         moves up by ~90px -- which is a run and a half of the actual list.
+
+         WHICH numbers depends on the layout, and that is a correctness fix,
+         not a cosmetic one. The fleet roll-up counts a device once, in its
+         LATEST run; the Runs list counts it in every run it was part of. Both
+         were on screen at once: a "0 failed" tile directly above a Failed chip
+         that filtered the list to a run with two failed devices. When the list
+         is about runs, the summary above it is about runs. -->
+    <div class="rr-top">
+
+      <div class="rr-headline" data-ng-if="isLayout('groups') ? verdictLine : headline"
+           data-ng-class="'lvl-' + (isLayout('groups') ? verdictLine.level : headline.level)"
+           data-testid="rr-headline">
+        <div class="hl-n" data-testid="rr-headline-n">{{ isLayout('groups')
+          ? (summary.failed || summary.exceptions || summary.runs)
+          : (kpi.devicesFailed || kpi.devices) }}</div>
+        <div class="hl-body">
+          <div class="hl-text" data-testid="rr-headline-text">{{ isLayout('groups') ? verdictLine.text : headline.text }}</div>
+          <div class="hl-detail" data-ng-if="isLayout('groups') ? verdictLine.detail : headline.detail">{{
+            isLayout('groups') ? verdictLine.detail : headline.detail }}</div>
+          <div class="hl-cta" data-ng-if="!isLayout('groups') && headline.focus">
+            <button class="rr-btn" data-ng-click="selectDevice(headline.focus); setLayout('console')"
+                    data-testid="rr-headline-cta">Open {{ headline.focus.name }}</button>
+          </div>
         </div>
       </div>
+
+      <!-- RUNS layout. Every tile here is a sum over the run groups CURRENTLY
+           ON SCREEN -- the same `runsView` the list below renders, folded by
+           ztpReport.runSummary. There is deliberately no second source for
+           these numbers to drift from: this widget already shipped a summary
+           that described the fetch while the list described the filter, and a
+           "0 failed" tile sitting directly above a filtered list containing
+           two failures is worse than no tile at all.
+
+           Nothing here names an outcome the automation might not have. The
+           axis is steps and actions, which mean the same thing whether the run
+           upgraded firmware, diffed a config, or did something added next
+           year. -->
+      <div class="rr-kpis" data-ng-if="isLayout('groups')" data-testid="rr-kpis-runs">
+        <div class="rr-kpi"><div class="n" data-testid="kpi-runs">{{ summary.runs }}</div>
+          <div class="l">Run groups</div></div>
+        <div class="rr-kpi"><div class="n" data-testid="kpi-run-devices">{{ summary.devices }}</div>
+          <div class="l">Devices</div></div>
+        <div class="rr-kpi"><div class="n" data-testid="kpi-actions">{{ summary.actions }}</div>
+          <div class="l">Actions</div></div>
+        <div class="rr-kpi"><div class="n" data-testid="kpi-steps">{{ summary.steps }}</div>
+          <div class="l">Steps</div></div>
+        <div class="rr-kpi" data-ng-class="{good: summary.percent >= 100}" data-testid="kpi-progress">
+          <div class="n">{{ summary.percent }}%</div><div class="l">Steps complete</div></div>
+        <div class="rr-kpi" data-ng-class="{'rr-alert': summary.failed > 0}" data-testid="kpi-steps-failed">
+          <div class="n">{{ summary.failed }}</div><div class="l">Steps failed</div></div>
+        <div class="rr-kpi" data-ng-class="{'rr-warnk': summary.exceptions > 0}" data-testid="kpi-exceptions">
+          <div class="n">{{ summary.exceptions }}</div><div class="l">Exceptions</div></div>
+        <div class="rr-kpi"><div class="n" data-testid="kpi-running">{{ summary.running + summary.pending }}</div>
+          <div class="l">In flight</div></div>
+        <div class="rr-kpi"><div class="n">{{ summary.avgRuntime }}</div><div class="l">Avg run time</div></div>
+      </div>
+
+      <!-- Flat layouts: the fleet roll-up, one row per device, latest run. -->
+      <div class="rr-kpis" data-ng-if="!isLayout('groups')">
+        <div class="rr-kpi"><div class="n" data-testid="kpi-devices">{{ kpi.devices }}</div><div class="l">Devices</div></div>
+        <div class="rr-kpi clickable" data-ng-class="{'rr-alert': kpi.devicesFailed > 0}"
+             data-ng-click="toggleVerdict('failed')" data-testid="kpi-devices-failed">
+          <div class="n">{{ kpi.devicesFailed }}</div><div class="l">Failed</div>
+        </div>
+        <div class="rr-kpi clickable" data-ng-click="toggleVerdict('running')" data-testid="kpi-devices-running">
+          <div class="n">{{ kpi.devicesRunning }}</div><div class="l">In progress</div>
+        </div>
+        <div class="rr-kpi clickable" data-ng-click="toggleVerdict('pending')" data-testid="kpi-devices-pending">
+          <div class="n">{{ kpi.devicesPending }}</div><div class="l">Queued</div>
+        </div>
+        <div class="rr-kpi" data-ng-class="{good: kpi.deviceSuccessRate >= 99}" data-testid="kpi-device-rate">
+          <div class="n">{{ kpi.deviceSuccessRate }}%</div><div class="l">Devices complete</div>
+        </div>
+        <div class="rr-kpi"><div class="n">{{ kpi.runGroups }}</div><div class="l">Run groups</div></div>
+        <div class="rr-kpi"><div class="n">{{ kpi.avgRuntime }}</div><div class="l">Avg run time</div></div>
+      </div>
     </div>
 
-    <!-- KPIs. Every one of these counts DEVICES first: a step-level success
-         rate reads high on a fleet where nothing actually upgraded. -->
-    <div class="rr-kpis">
-      <div class="rr-kpi"><div class="n" data-testid="kpi-devices">{{ kpi.devices }}</div><div class="l">Devices</div></div>
-      <div class="rr-kpi clickable" data-ng-class="{'rr-alert': kpi.devicesFailed > 0}"
-           data-ng-click="toggleVerdict('failed')" data-testid="kpi-devices-failed">
-        <div class="n">{{ kpi.devicesFailed }}</div><div class="l">Failed</div>
-      </div>
-      <div class="rr-kpi clickable" data-ng-click="toggleVerdict('running')" data-testid="kpi-devices-running">
-        <div class="n">{{ kpi.devicesRunning }}</div><div class="l">In progress</div>
-      </div>
-      <div class="rr-kpi clickable" data-ng-click="toggleVerdict('pending')" data-testid="kpi-devices-pending">
-        <div class="n">{{ kpi.devicesPending }}</div><div class="l">Queued</div>
-      </div>
-      <div class="rr-kpi" data-ng-class="{good: kpi.deviceSuccessRate >= 99}" data-testid="kpi-device-rate">
-        <div class="n">{{ kpi.deviceSuccessRate }}%</div><div class="l">Devices upgraded</div>
-      </div>
-      <div class="rr-kpi"><div class="n">{{ kpi.runGroups }}</div><div class="l">Run groups</div></div>
-      <div class="rr-kpi"><div class="n">{{ kpi.avgRuntime }}</div><div class="l">Avg run time</div></div>
+    <!-- ================= TIME SCALE ==================================
+         On a row of its OWN, and first, because it is not a seventh chip --
+         it is the question the other six are asked about. Everything below
+         (which run groups exist, which tags they carry, which devices and
+         actions appear in them, which statuses those steps reached) is read
+         out of the run groups inside THIS window and nothing else. Mixing it
+         into the chip row made it look like one more way to narrow the list,
+         when changing it actually re-fetches and rebuilds every vocabulary
+         underneath. -->
+    <div class="rr-timescale" data-testid="rr-range">
+      <span class="ts-label">Time scale</span>
+      <button class="chip rr-rchip" data-ng-repeat="r in RANGES track by r.id"
+              data-ng-class="{on: range === r.id}" data-ng-click="setRange(r.id)"
+              data-testid="rr-range-{{r.id}}">{{ r.label }}</button>
+      <span class="ts-note" data-ng-if="isLayout('groups')" data-testid="rr-range-note">
+        {{ runs.length }} run group{{ runs.length === 1 ? '' : 's' }} in this window<span
+          data-ng-if="runGroupsTotal > runs.length"> &middot; {{ runGroupsTotal }} on the box (raise "run-group rows" in settings)</span>
+      </span>
     </div>
 
-    <!-- Shared filter bar: the same query drives all three layouts. -->
+    <!-- Shared controls. -->
     <div class="rr-controls">
-      <input class="rr-search" type="text" placeholder="Search devices, IPs, steps, messages..."
+      <input class="rr-search" type="text" placeholder="Search runs, devices, actions, steps..."
              data-ng-model="filter.q" data-testid="rr-search">
       <!-- VERDICTS is a scope constant, NOT an inline array literal. An inline literal
            here builds a NEW array on every digest, ng-repeat sees a changed
            collection every time, and the digest never settles ($rootScope:infdig
-           -- which presents as a frozen tab, not an error). -->
-      <button class="chip" data-ng-repeat="v in VERDICTS"
+           -- which presents as a frozen tab, not an error).
+           Device verdicts belong to the flat layouts; the Runs view filters on
+           STEP status and STEP exception status, which are their own facets. -->
+      <button class="chip" data-ng-repeat="v in VERDICTS" data-ng-if="!isLayout('groups')"
               data-ng-class="{on: verdictActive(v)}" data-ng-click="toggleVerdict(v)"
               data-testid="rr-chip-{{v}}">
         <span class="dot" data-ng-style="{background: verdictColor(v)}"></span>{{ verdictLabel(v) }}
       </button>
       <button class="rr-btn" data-ng-if="anyFilter()" data-ng-click="clearFilters()"
-              data-testid="rr-clear">Clear</button>
+              data-testid="rr-clear">Clear filters</button>
       <button class="rr-btn" data-ng-if="isLayout('answer')" data-ng-click="expandAll()"
               data-testid="rr-expand-all">Expand all</button>
-      <span class="rr-count">{{ devices.length }} of {{ allDevices.length }} devices</span>
+      <button class="rr-btn" data-ng-if="isLayout('groups')" data-ng-click="expandAllGroups()"
+              data-testid="rr-expand-all-runs">Expand all runs</button>
+      <span class="rr-count" data-ng-if="isLayout('groups')">{{ runsView.length }} of {{ runs.length }} runs shown</span>
+      <span class="rr-count" data-ng-if="!isLayout('groups')">{{ devices.length }} of {{ allDevices.length }} devices</span>
+    </div>
+
+    <!-- ================= THE FACET PANEL =============================
+         Six axes, stacked in the order an operator narrows: which dispatch,
+         which wave, which box, which action, how did it end, and did it find
+         anything. One row each, so a long vocabulary wraps within its own
+         axis instead of shoving the next one off the screen.
+
+         Every axis draws at most FACET_PEEK chips until it is opened. A fleet
+         window can hold eighty run groups and sixty distinct actions, and
+         eighty chips above the list IS the wall this widget exists to not be.
+         An axis with something SELECTED always draws in full -- a hidden
+         active chip is a filter the user can neither see nor undo, which is
+         the worst state a filter panel can be in.
+
+         OR within an axis, AND across them: two devices means either device,
+         while a device and an action together means that device doing that
+         action. A run survives when at least ONE of its steps satisfies every
+         active axis at once -- see ztpReport.filterRunGroups for why testing
+         the axes independently would keep runs whose step list then comes up
+         empty. -->
+    <div class="rr-facets" data-ng-if="isLayout('groups')" data-testid="rr-facets">
+      <div class="rr-facet" data-ng-repeat="f in FACETS track by f.id"
+           data-ng-if="vocab[f.id].length" data-testid="rr-facet-{{f.id}}">
+        <span class="fc-label" title="{{ f.hint }}">{{ f.label }}</span>
+        <span class="fc-chips">
+          <button class="chip fc-chip" data-ng-repeat="v in facetShown(f.id) track by v.name"
+                  data-ng-class="{on: facetOn(f.id, v.name)}"
+                  data-ng-click="facetToggle(f.id, v.name)"
+                  title="{{ v.count }} run group{{ v.count === 1 ? '' : 's' }}"
+                  data-testid="rr-facet-{{f.id}}-chip">{{ v.name }}<span class="fc-n">{{ v.count }}</span></button>
+          <button class="fc-more" data-ng-if="facetCollapsible(f.id)"
+                  data-ng-click="facetExpand(f.id)"
+                  data-testid="rr-facet-{{f.id}}-more">+{{ facetMore(f.id) }} more</button>
+          <button class="fc-more" data-ng-if="facetOpen[f.id] && !facetCount(f.id) && facetMore(f.id) > 0"
+                  data-ng-click="facetExpand(f.id)"
+                  data-testid="rr-facet-{{f.id}}-less">Show fewer</button>
+          <button class="fc-more" data-ng-if="facetCount(f.id)"
+                  data-ng-click="facetClear(f.id)"
+                  data-testid="rr-facet-{{f.id}}-clear">Clear {{ facetCount(f.id) }}</button>
+        </span>
+      </div>
+      <div class="rr-facet-empty" data-ng-if="!runs.length" data-testid="rr-facets-empty">
+        Nothing to filter -- no run group falls inside this time scale.
+      </div>
+    </div>
+
+    <!-- TAGS, for the flat layouts. The Runs view has its own Tag facet
+         above, counted the same way; drawing both would be two rows of the
+         same chips disagreeing about which filter they write to. -->
+    <div class="rr-tagbar" data-ng-if="config.showTags && tagVocab.length && !isLayout('groups')"
+         data-testid="rr-tagbar">
+      <span class="tb-label">Tags</span>
+      <button class="tag-chip" data-ng-repeat="t in tagVocab track by t.name"
+              data-ng-class="{on: tagActive(t.name)}" data-ng-click="toggleTag(t.name)"
+              title="{{ t.count }} run{{ t.count === 1 ? '' : 's' }} tagged {{ t.name }}"
+              data-testid="rr-tag-{{t.name}}">{{ t.name }}<span class="tc-n">{{ t.count }}</span></button>
+      <button class="rr-btn" data-ng-if="activeTags().length" data-ng-click="clearTags()"
+              data-testid="rr-tags-clear">Clear tags</button>
+    </div>
+
+    <!-- ================= RUNS (run group -> steps) ================= -->
+    <!-- The default layout, and the one the widget is really for. A ZTP device
+         is almost never dispatched alone: an operator pushes a run group of
+         them and then wants to know how THAT batch went.
+
+         TWO levels, not three. The old shape was run -> device -> phases,
+         which meant two clicks and a request per device to reach the steps --
+         and the middle level answered a question ("how is this one box
+         doing") that the step list answers better, because a step row names
+         its device anyway. One run now expands to every step in it, from one
+         aggregate, with the device as a column. -->
+    <div data-ng-if="isLayout('groups')" data-testid="rr-layout-body-groups">
+
+      <div class="rr-run" data-ng-repeat="g in runsView track by g.name"
+           data-ng-class="['v-' + g.verdict, {open: isGroupOpen(g)}]"
+           data-testid="rr-run">
+
+        <!-- LEVEL 1: the run -->
+        <div class="run-head" data-ng-click="toggleGroup(g)" data-testid="rr-run-head">
+          <span class="rr-caret" data-ng-class="{on: isGroupOpen(g)}">&#9656;</span>
+          <span class="run-id">
+            <span class="run-name mono">{{ g.name }}</span>
+            <span class="run-when">{{ stamp(g.createDate) }}</span>
+          </span>
+          <span class="pill" data-ng-class="verdictClass(g.verdict)"
+                data-testid="rr-run-verdict">{{ verdictLabel(g.verdict) }}</span>
+
+          <span class="run-tags" data-ng-if="config.showTags && g.tags.length"
+                data-ng-click="$event.stopPropagation()" data-testid="rr-run-tags">
+            <button class="tag-chip t-own" data-ng-repeat="t in g.ownTags track by t"
+                    data-ng-class="{on: facetOn('tag', t)}" data-ng-click="facetToggle('tag', t)"
+                    title="Run tag -- filter to {{ t }}"
+                    data-testid="rr-run-tag-{{t}}">{{ t }}</button>
+            <button class="tag-chip t-dev" data-ng-repeat="t in g.deviceTags track by t"
+                    data-ng-class="{on: facetOn('tag', t)}" data-ng-click="facetToggle('tag', t)"
+                    title="Device tag in this run -- filter to {{ t }}"
+                    data-testid="rr-run-devtag-{{t}}">{{ t }}</button>
+          </span>
+
+          <!-- THE PROGRESS BAR, in STEPS: totalStepsComplete over totalSteps,
+               which is the run's own declared arithmetic. The segments are
+               drawn against the DECLARED total, so the unfilled tail is work
+               that has not reported yet -- a bar normalised to what has
+               already reported always reads 100% and says nothing. -->
+          <span class="run-bar" data-testid="rr-run-bar"
+                title="{{ g.steps.complete }} complete, {{ g.steps.failed }} failed, {{ g.steps.running }} running, {{ g.steps.pending }} queued of {{ g.progress.total }} steps">
+            <span class="bar-seg" data-ng-repeat="b in g.bar track by b.key"
+                  data-ng-style="{width: b.pct + '%', background: b.color}"></span>
+          </span>
+
+          <span class="run-nums">
+            <b data-testid="rr-run-progress">{{ g.progress.complete }}</b><span class="dim">/{{ g.progress.total }} steps</span>
+            <span class="dim">&middot; {{ g.progress.percent }}%</span>
+            <b class="num-fail" data-ng-if="g.steps.failed">&middot; {{ g.steps.failed }} failed</b>
+            <b class="num-warn" data-ng-if="g.steps.exceptions">&middot; {{ g.steps.exceptions }} exc</b>
+            <span class="dim">&middot; {{ g.deviceNames.length || g.totalDevices }} devices</span>
+            <span class="dim" data-ng-if="g.runtime">&middot; {{ g.runtime }}</span>
+          </span>
+
+          <a class="rr-link" data-ng-if="groupUrl(g)" data-ng-href="{{ groupUrl(g) }}"
+             data-ng-click="openRecord(groupUrl(g), $event)"
+             title="Open this run group record"
+             data-testid="rr-run-link">Open run &#8599;</a>
+        </div>
+
+        <!-- LEVEL 2: every step in this run -->
+        <div class="run-body" data-ng-if="isGroupOpen(g)" data-testid="rr-run-body">
+          <div class="ph-state" data-ng-if="stepStatusOf(g) === 'loading'"
+               data-testid="rr-steps-loading">Loading steps...</div>
+          <div class="ph-err" data-ng-if="stepStatusOf(g) === 'error'"
+               data-testid="rr-steps-error">
+            {{ stepMessage(g) }}
+            <button class="rr-btn" data-ng-click="retryGroupSteps(g)"
+                    data-testid="rr-steps-retry">Retry</button>
+          </div>
+
+          <table class="rr-steps" data-ng-if="stepStatusOf(g) === 'ok' && stepsFor(g).length"
+                 data-testid="rr-steps">
+            <thead><tr>
+              <th class="c-dev">Device</th>
+              <th class="c-n">#</th>
+              <th class="c-step">Step</th>
+              <th class="c-act">Automation action</th>
+              <th class="c-st">Status</th>
+              <th class="c-exc">Exception</th>
+              <th class="c-t">Time</th>
+            </tr></thead>
+            <tbody>
+              <tr data-ng-repeat="st in stepsFor(g) track by st.key"
+                  data-ng-class="{bad: st.bad, flagged: st.flagged}"
+                  data-testid="rr-step">
+                <td class="c-dev">
+                  <!-- Clicking a cell filters by it. Reading a step list and
+                       then hunting for the matching chip above is the same
+                       drill-down done twice. -->
+                  <button class="cell-filter" data-ng-click="facetToggle('device', st.device)"
+                          data-ng-class="{on: facetOn('device', st.device)}"
+                          data-testid="rr-step-device"
+                          title="Filter to {{ st.device }}">{{ st.device }}</button>
+                </td>
+                <td class="c-n mono">{{ st.stepNumber }}</td>
+                <td class="c-step">{{ st.name }}</td>
+                <td class="c-act">
+                  <button class="cell-filter" data-ng-click="facetToggle('action', st.action)"
+                          data-ng-class="{on: facetOn('action', st.action)}"
+                          data-testid="rr-step-action"
+                          title="Filter to {{ st.action }}">{{ st.action }}</button>
+                </td>
+                <td class="c-st"><span class="st-dot" data-ng-style="{background: st.color}"></span><button
+                    class="cell-filter" data-ng-click="facetToggle('status', st.status)"
+                    data-ng-class="{on: facetOn('status', st.status)}"
+                    data-testid="rr-step-status"
+                    title="Filter to {{ st.status }}">{{ st.status }}</button></td>
+                <td class="c-exc"><button class="cell-filter"
+                    data-ng-class="{on: facetOn('exception', st.exception), warn: st.flagged}"
+                    data-ng-click="facetToggle('exception', st.exception)"
+                    data-testid="rr-step-exception"
+                    title="Filter to {{ st.exception }}">{{ st.exception }}</button></td>
+                <td class="c-t mono">{{ st.seconds ? human(st.seconds) : '--' }}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <!-- Say so when the chips hid some of this run's steps. A step list
+               that is silently a subset reads as missing data. -->
+          <div class="rr-hidden" data-ng-if="stepStatusOf(g) === 'ok' && g.stepsHidden > 0"
+               data-testid="rr-steps-hidden">
+            {{ g.stepsHidden }} more step{{ g.stepsHidden === 1 ? '' : 's' }} in this run
+            are hidden by the current filters.
+          </div>
+
+          <div class="ph-state" data-ng-if="stepStatusOf(g) === 'ok' && !stepsFor(g).length"
+               data-testid="rr-steps-empty">
+            No step in this run matches the current filters.
+          </div>
+        </div>
+      </div>
+
+      <!-- An empty list has to say WHICH constraint emptied it, and offer the
+           way out. "No run groups match" in front of an operator whose newest
+           run is nine days old, on a board defaulting to seven, is a widget
+           that looks broken. The time scale is named, and widening it is one
+           click. -->
+      <div class="rr-state" data-ng-if="!runsView.length" data-testid="rr-runs-empty">
+        <div data-ng-if="!runs.length">
+          No runs in the last {{ rangeLabel() }}.
+          <div class="rr-state-cta" data-ng-if="range !== 'all'">
+            <button class="rr-btn" data-ng-click="setRange('30d')"
+                    data-testid="rr-empty-widen-30">Try 30 days</button>
+            <button class="rr-btn" data-ng-click="setRange('all')"
+                    data-testid="rr-empty-widen-all">Show all time</button>
+          </div>
+        </div>
+        <div data-ng-if="runs.length">
+          No run in the last {{ rangeLabel() }} matches the current filters.
+          <div class="rr-state-cta">
+            <button class="rr-btn" data-ng-click="clearFilters()"
+                    data-testid="rr-empty-clear">Clear filters</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- ================= ANSWER layout ================= -->
@@ -322,7 +852,7 @@
         <table>
           <thead><tr><th>Device</th><th>Run group</th><th>Failed step</th><th>Message</th><th>When</th></tr></thead>
           <tbody>
-            <tr data-ng-repeat="f in failures" class="has-fail">
+            <tr data-ng-repeat="f in failures track by $index" class="has-fail">
               <td><b>{{ f.device }}</b></td>
               <td class="mono">{{ f.group }}</td>
               <td>#{{ f.stepNumber }} {{ f.name }}</td>
@@ -352,7 +882,7 @@
           <div style="flex:1">
             <h4>Device outcome</h4>
             <ul class="rr-legend">
-              <li data-ng-repeat="s in verdictSlices">
+              <li data-ng-repeat="s in verdictSlices track by s.key">
                 <span class="sw" data-ng-style="{background: s.color}"></span>{{ s.label }}<b>{{ s.value }}</b>
               </li>
             </ul>
@@ -361,10 +891,10 @@
 
         <div class="rr-card bars" data-testid="rr-bars">
           <h4>Per-device progress</h4>
-          <div class="bar-row" data-ng-repeat="b in bars">
+          <div class="bar-row" data-ng-repeat="b in bars track by b.name">
             <span class="bar-name" title="{{ b.name }}">{{ b.name }}</span>
             <span class="bar-track">
-              <span class="bar-seg" data-ng-repeat="s in b.segments"
+              <span class="bar-seg" data-ng-repeat="s in b.segments track by s.key"
                     data-ng-style="{width: s.pct + '%', background: s.color}"
                     title="{{ s.key }}: {{ s.value }}"></span>
             </span>
@@ -382,7 +912,7 @@
                preserveAspectRatio="none" style="width:100%;height:90px">
             <path data-ng-attr-d="{{ trend.area }}" fill="rgba(42,168,201,.15)"></path>
             <polyline data-ng-attr-points="{{ trend.line }}" fill="none" stroke="#2aa8c9" stroke-width="2"></polyline>
-            <circle data-ng-repeat="p in trend.points" data-ng-attr-cx="{{ p.x }}" data-ng-attr-cy="{{ p.y }}"
+            <circle data-ng-repeat="p in trend.points track by $index" data-ng-attr-cx="{{ p.x }}" data-ng-attr-cy="{{ p.y }}"
                     r="2.5" data-ng-attr-fill="{{ p.failed ? '#f2555a' : '#2aa8c9' }}">
               <title>{{ p.name }}: {{ p.percent }}% complete{{ p.failed ? ', ' + p.failed + ' failed' : '' }}</title>
             </circle>
@@ -401,7 +931,7 @@
           </tr>
         </thead>
         <tbody>
-          <tr data-ng-repeat-start="d in devices" class="dev-row"
+          <tr data-ng-repeat-start="d in devices track by d.name" class="dev-row"
               data-ng-class="{'has-fail': d.failed > 0}" data-ng-click="toggleExpand(d.name)">
             <td><span class="dev-name">{{ d.name }}</span></td>
             <td class="mono">{{ d.managementIP || '--' }}</td>
@@ -421,7 +951,7 @@
                 <table>
                   <thead><tr><th>Step</th><th>Name</th><th>Trigger</th><th>Message</th><th>When</th></tr></thead>
                   <tbody>
-                    <tr data-ng-repeat="f in d.failures">
+                    <tr data-ng-repeat="f in d.failures track by $index">
                       <td>#{{ f.stepNumber }}</td><td>{{ f.name }}</td><td>{{ f.triggerKey }}</td>
                       <td>{{ f.message || '--' }}</td><td class="mono">{{ stamp(f.when) }}</td>
                     </tr>
@@ -449,7 +979,7 @@
          screen while you read one device's step timeline. -->
     <div class="rr-console" data-ng-if="isLayout('console')" data-testid="rr-layout-body-console">
       <div class="rr-rail" data-testid="rr-rail">
-        <div class="rail-row" data-ng-repeat="d in devices"
+        <div class="rail-row" data-ng-repeat="d in devices track by d.name"
              data-ng-class="{on: isSelected(d)}" data-ng-click="selectDevice(d)"
              data-testid="rr-rail-row">
           <span class="rail-dot" data-ng-style="{background: verdictColor(d.verdict)}"></span>
@@ -477,7 +1007,7 @@
 
         <div class="section-title" style="margin-top:4px">Failed steps</div>
         <ul class="tl" data-ng-if="selected.failures.length" data-testid="rr-detail-timeline">
-          <li data-ng-repeat="f in selected.failures">
+          <li data-ng-repeat="f in selected.failures track by $index">
             <span class="tl-dot" style="background:#f2555a"></span>
             <span class="tl-body">
               <b>#{{ f.stepNumber }} {{ f.name }}</b>
@@ -502,7 +1032,7 @@
          see which ones are moving. The ribbon is that device's steps in order. -->
     <div data-ng-if="isLayout('grid')" data-testid="rr-layout-body-grid">
       <div class="rr-grid">
-        <div class="dev-card" data-ng-repeat="d in devices"
+        <div class="dev-card" data-ng-repeat="d in devices track by d.name"
              data-ng-class="'v-' + d.verdict" data-ng-click="selectDevice(d); setLayout('console')"
              data-testid="rr-dev-card">
           <div class="c-name">{{ d.name }}</div>
@@ -524,8 +1054,10 @@
       </div>
     </div>
 
-    <!-- Run groups: shared tail, every layout. -->
-    <div data-ng-if="config.showRunGroups && groups.length">
+    <!-- Run groups: shared tail. Suppressed under the RUNS layout, which is
+         already a run-group listing -- the same table twice on one page reads
+         as a rendering bug. -->
+    <div data-ng-if="config.showRunGroups && groups.length && !isLayout('groups')">
       <div class="section-title">Recent run groups</div>
       <div class="rr-tablewrap scroll">
       <table data-testid="rr-group-table">
@@ -534,7 +1066,7 @@
               <th class="num">Complete</th><th class="num">Failed</th><th class="num">Runtime</th><th>State</th></tr>
         </thead>
         <tbody>
-          <tr data-ng-repeat="g in groups" data-ng-class="{'has-fail': g.failed > 0}">
+          <tr data-ng-repeat="g in groups track by g.name" data-ng-class="{'has-fail': g.failed > 0}">
             <td class="mono">{{ g.name }}</td>
             <td class="mono">{{ stamp(g.createDate) }}</td>
             <td class="num">{{ g.totalDevices }}</td>

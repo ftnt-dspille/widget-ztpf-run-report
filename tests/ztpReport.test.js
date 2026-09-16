@@ -511,3 +511,638 @@ describe("ribbon", () => {
     expect(R.deviceRows([{ name: "FG9", uuid: "d9" }], [])[0].ribbon).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// group -> device -> phase hierarchy
+// ---------------------------------------------------------------------------
+describe("groupDeviceRows", () => {
+  const idx = R.indexDevices([{ name: "FG1", uuid: "d1", managementIP: "10.0.0.1" }]);
+
+  it("reshapes the aggregate cube into per-group, per-device rows", () => {
+    const rows = R.groupDeviceRows([
+      { device: "FG1", grp: "A", status: "Complete", total: 3, secs: 30 },
+      { device: "FG1", grp: "A", status: "Fail", total: 1, secs: 0 },
+      { device: "FG2", grp: "A", status: "Complete", total: 4, secs: 40 },
+      { device: "FG1", grp: "B", status: "Complete", total: 2, secs: 20 }
+    ], [], idx);
+    expect(Object.keys(rows).sort()).toEqual(["A", "B"]);
+    expect(rows.A).toHaveLength(2);
+    const fg1a = rows.A.filter((r) => r.name === "FG1")[0];
+    expect(fg1a.total).toBe(4);
+    expect(fg1a.complete).toBe(3);
+    expect(fg1a.failed).toBe(1);
+    expect(fg1a.verdict).toBe("failed");
+    // The SAME device in the other run is clean -- the whole point of scoping
+    // per group rather than per device.
+    expect(rows.B[0].verdict).toBe("healthy");
+  });
+
+  it("hangs the device record's identity columns off the aggregate's bare name", () => {
+    const rows = R.groupDeviceRows(
+      [{ device: "FG1", grp: "A", status: "Complete", total: 1 }], [], idx);
+    expect(rows.A[0].uuid).toBe("d1");          // what the deep link needs
+    expect(rows.A[0].managementIP).toBe("10.0.0.1");
+    expect(rows.A[0].orphan).toBeFalsy();
+  });
+
+  it("keeps a device the device fetch never returned, flagged orphan", () => {
+    const rows = R.groupDeviceRows(
+      [{ device: "GHOST", grp: "A", status: "Complete", total: 1 }], [], idx);
+    expect(rows.A[0].orphan).toBe(true);
+    expect(rows.A[0].uuid).toBe("");
+  });
+
+  it("keys each row by group AND name -- a device is in many runs", () => {
+    const rows = R.groupDeviceRows([
+      { device: "FG1", grp: "A", status: "Complete", total: 1 },
+      { device: "FG1", grp: "B", status: "Complete", total: 1 }
+    ], [], idx);
+    expect(rows.A[0].key).not.toBe(rows.B[0].key);
+  });
+
+  it("attaches a failure to the run it happened in, not the newest one", () => {
+    const rows = R.groupDeviceRows([
+      { device: "FG1", grp: "A", status: "Fail", total: 1 },
+      { device: "FG1", grp: "B", status: "Complete", total: 1 }
+    ], [{ stepNumber: 2, name: "Upgrade", outputStatusMessage: "boom",
+          ztpfDevices: { name: "FG1" }, ztpfRunGroups: { name: "A" } }], idx);
+    expect(rows.A[0].failures).toHaveLength(1);
+    expect(rows.B[0].failures).toHaveLength(0);
+  });
+
+  it("still lands a failure whose group the (truncatable) aggregate missed", () => {
+    const rows = R.groupDeviceRows([], [{
+      stepNumber: 1, name: "Provision",
+      ztpfDevices: { name: "FG1" }, ztpfGroup: "A"   // bare string, no relation
+    }], idx);
+    expect(rows.A[0].failures).toHaveLength(1);
+  });
+});
+
+describe("groupTree / groupVerdict", () => {
+  const AGG = [
+    { device: "FG1", grp: "A", status: "Complete", total: 2, secs: 20 },
+    { device: "FG2", grp: "A", status: "Fail", total: 1, secs: 0 }
+  ];
+  const GROUPS = [{ name: "A", uuid: "gA", totalDevices: 3, percent: 100,
+                    totalStepsCompletePercent: 100, createDate: 100 }];
+
+  it("a run at 100% step completion with a failed device is NOT a success", () => {
+    const tree = R.groupTree(R.runGroupRowsFromAggregate(GROUPS, AGG, [], 0), AGG, [], []);
+    expect(tree[0].percent).toBe(100);
+    expect(tree[0].verdict).toBe("failed");
+  });
+
+  it("counts a dispatched device that has not reported a step yet", () => {
+    const tree = R.groupTree(R.runGroupRowsFromAggregate(GROUPS, AGG, [], 0), AGG, [], []);
+    expect(tree[0].devicesSeen).toBe(2);
+    expect(tree[0].deviceTotal).toBe(3);   // the group record's own count wins
+  });
+
+  it("groupBar segments cover the devices, and drop the empty states", () => {
+    const tree = R.groupTree(R.runGroupRowsFromAggregate(GROUPS, AGG, [], 0), AGG, [], []);
+    const bar = R.groupBar(tree[0]);
+    expect(bar.map((s) => s.key).sort()).toEqual(["failed", "healthy"]);
+    expect(bar.reduce((a, s) => a + s.pct, 0)).toBeCloseTo(100);
+  });
+
+  it("verdict precedence: failed > running > pending > healthy", () => {
+    expect(R.groupVerdict({ tally: { failed: 1, running: 5, healthy: 9 } })).toBe("failed");
+    expect(R.groupVerdict({ tally: { running: 1, pending: 2, healthy: 9 } })).toBe("running");
+    expect(R.groupVerdict({ tally: { pending: 1, healthy: 9 } })).toBe("pending");
+    expect(R.groupVerdict({ tally: { healthy: 9 } })).toBe("healthy");
+    expect(R.groupVerdict({ tally: {} })).toBe("no-data");
+    // A group whose own failure count is set still reads failed even before
+    // the device tally is in.
+    expect(R.groupVerdict({ tally: {}, failed: 2 })).toBe("failed");
+  });
+});
+
+describe("phaseRows", () => {
+  const steps = [
+    { stepNumber: 3, name: "Install config", queueStatus: { itemValue: "Queued" }, uuid: "s3" },
+    { stepNumber: 1, name: "Provision", queueStatus: { itemValue: "Complete" },
+      stepStartTimestamp: 10, stepStopTimestamp: 25, uuid: "s1" },
+    { stepNumber: 2, name: "Upgrade", queueStatus: { itemValue: "Fail" },
+      outputStatusMessage: "image not found", uuid: "s2" }
+  ];
+
+  it("orders by step number and flags pass / fail / running", () => {
+    const rows = R.phaseRows(steps);
+    expect(rows.map((p) => p.stepNumber)).toEqual([1, 2, 3]);
+    expect(rows[0].ok).toBe(true);
+    expect(rows[1].bad).toBe(true);
+    expect(rows[2].ok).toBe(false);
+    expect(rows[2].bad).toBe(false);
+  });
+
+  it("tests for 'Fail', the value the picklist actually ships", () => {
+    // "Failed" is the spelling that once convinced a sibling widget no run had
+    // ever broken.
+    expect(R.phaseRows([{ queueStatus: { itemValue: "Failed" } }])[0].bad).toBe(false);
+    expect(R.phaseRows([{ queueStatus: { itemValue: "Fail" } }])[0].bad).toBe(true);
+  });
+
+  it("derives a duration when stepTimeSeconds is null, as it usually is", () => {
+    expect(R.phaseRows(steps)[0].seconds).toBe(15);
+  });
+
+  it("falls back to the @id tail when a record carries no uuid", () => {
+    const rows = R.phaseRows([{ stepNumber: 1, "@id": "/api/3/ztpf_device_automation_steps/abc" }]);
+    expect(rows[0].uuid).toBe("abc");
+  });
+
+  it("never renders a nameless step as blank", () => {
+    expect(R.phaseRows([{ stepNumber: 1 }])[0].name).toBe("(unnamed step)");
+  });
+});
+
+describe("filterGroups", () => {
+  const tree = [
+    { name: "rg-2", deviceRows: [
+      { name: "FG1", verdict: "healthy", failures: [] },
+      { name: "FG2", verdict: "failed", failures: [{ name: "Upgrade", message: "image not found", triggerKey: "fmg" }] }
+    ] },
+    { name: "rg-1", deviceRows: [{ name: "FG3", verdict: "healthy", failures: [] }] }
+  ];
+
+  it("passes the tree through untouched when nothing is filtered", () => {
+    expect(R.filterGroups(tree, "", {})).toBe(tree);
+  });
+
+  it("returns a run carrying only its matching devices", () => {
+    const out = R.filterGroups(tree, "FG2", {});
+    expect(out).toHaveLength(1);
+    expect(out[0].deviceRows.map((r) => r.name)).toEqual(["FG2"]);
+    expect(tree[0].deviceRows).toHaveLength(2);   // the source is not mutated
+  });
+
+  it("a hit on the run name keeps every device in that run", () => {
+    expect(R.filterGroups(tree, "rg-1", {})[0].deviceRows).toHaveLength(1);
+    expect(R.filterGroups(tree, "rg-2", {})[0].deviceRows).toHaveLength(2);
+  });
+
+  it("searches failure text, so a step name finds the run it broke", () => {
+    const out = R.filterGroups(tree, "image not found", {});
+    expect(out[0].deviceRows.map((r) => r.name)).toEqual(["FG2"]);
+  });
+
+  it("a verdict chip drops runs it empties", () => {
+    const out = R.filterGroups(tree, "", { failed: true });
+    expect(out).toHaveLength(1);
+    expect(out[0].name).toBe("rg-2");
+  });
+
+  it("a run name hit still respects an active verdict chip", () => {
+    expect(R.filterGroups(tree, "rg-1", { failed: true })).toHaveLength(0);
+  });
+});
+
+describe("csvGroupDevices", () => {
+  it("writes a row per device per run, with the run first", () => {
+    const csv = R.csvGroupDevices([{ name: "rg-2", createDate: 0, deviceRows: [
+      { name: "FG2", managementIP: "10.0.0.2", verdict: "failed", total: 2,
+        complete: 1, failed: 1, pending: 0, running_: 0, successRate: 50, seconds: 5,
+        failures: [{ stepNumber: 2, name: "Upgrade", message: "image, not found" }] }
+    ] }]);
+    const lines = csv.trim().split("\r\n");
+    expect(lines[0]).toMatch(/^Run group,Created,Device/);
+    expect(lines[1]).toContain("rg-2");
+    // A message with a comma in it must not become two columns.
+    expect(lines[1]).toContain('"#2 Upgrade: image, not found"');
+    expect(lines).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Run-scoped summary. The bug: the banner and the KPI tiles described the flat
+// FLEET (each device once, in its latest run) while the list under them showed
+// RUNS (each device once per run it was in). Both were true and they flatly
+// contradicted each other on screen -- "0 failed" over a Failed chip that
+// filtered the list down to a run with two failed devices.
+// ---------------------------------------------------------------------------
+describe("headline counts devices that never ran", () => {
+  // "complete", not "upgraded". The widget reports on runs that never touch
+  // firmware -- pre-checks, config diffs, an HA identity sweep -- and calling
+  // a finished run an upgrade is a guess about what the automation did.
+  it("does not call a fleet complete when most of it has no steps", () => {
+    const rows = [];
+    for (let i = 0; i < 8; i++) rows.push({ verdict: "healthy" });
+    for (let i = 0; i < 10; i++) rows.push({ verdict: "no-data" });
+    const h = R.headline(rows);
+    // Was: "All 18 devices complete", directly above a 44.4% success tile.
+    expect(h.text).toBe("8 of 18 devices complete");
+    expect(h.detail).toMatch(/10 devices have no steps in scope/);
+    expect(h.level).not.toBe("healthy");
+  });
+
+  it("still says all complete when that is actually true", () => {
+    const rows = [{ verdict: "healthy" }, { verdict: "healthy" }];
+    expect(R.headline(rows).text).toBe("All 2 devices complete");
+    expect(R.headline(rows).level).toBe("healthy");
+  });
+
+  it("emits no user-facing text that claims an upgrade happened", () => {
+    // A REGRESSION GUARD, not a style rule. Every "upgraded" this module used
+    // to emit was a claim about the CONTENT of the automation, inferred from
+    // nothing but "the steps finished" -- and it was wrong for every run that
+    // was not a firmware push, which is most of them. Asserted over the
+    // RENDERED strings rather than the source, because the source is allowed
+    // to explain the history that made this test necessary.
+    const said = [
+      R.headline([{ verdict: "healthy" }]),
+      R.headline([{ verdict: "healthy" }, { verdict: "no-data" }]),
+      R.headline([{ verdict: "failed", name: "FG1", failures: [] }]),
+      R.headline([{ verdict: "running" }, { verdict: "pending" }])
+    ].map((h) => h.text + " " + h.detail)
+      .concat(Object.keys(R.VERDICT).map((k) => R.VERDICT[k].label))
+      .join(" | ");
+    expect(said).not.toMatch(/upgrad/i);
+  });
+});
+
+describe("runKpis / runHeadline", () => {
+  const tree = [
+    { name: "rg-3", verdict: "failed", seconds: 60, deviceRows: [
+      { name: "FG1", verdict: "failed", failures: [{ stepNumber: 3, name: "Upgrade" }] },
+      { name: "FG2", verdict: "healthy", failures: [] }
+    ] },
+    { name: "rg-2", verdict: "healthy", seconds: 40, deviceRows: [
+      { name: "FG1", verdict: "healthy", failures: [] }
+    ] }
+  ];
+
+  it("counts DEVICE RUNS -- the same unit the rows and the chips count", () => {
+    const k = R.runKpis(tree, 328);
+    expect(k.runs).toBe(2);
+    expect(k.runsTotal).toBe(328);      // the box has far more than we show
+    expect(k.runsFailed).toBe(1);
+    expect(k.deviceRuns).toBe(3);       // FG1 twice, FG2 once
+    expect(k.devices).toBe(2);          // two distinct devices
+    expect(k.failed).toBe(1);
+    expect(k.healthy).toBe(2);
+  });
+
+  it("a device that failed in an older run still counts there", () => {
+    // This is the disagreement that made the old KPI wrong: the FLEET view
+    // reports FG1 as healthy (its latest run is clean) while the RUN view
+    // reports a failure in rg-3. Both are correct about different questions;
+    // the run-scoped tile has to answer the run question.
+    const k = R.runKpis(tree);
+    expect(k.failed).toBe(1);
+    expect(R.runHeadline(tree, k).text).toBe("1 of 2 runs had a device fail");
+  });
+
+  it("names the failing step in the run headline", () => {
+    const k = R.runKpis(tree);
+    expect(R.runHeadline(tree, k).detail).toMatch(/FG1 stopped at step 3 -- Upgrade \(rg-3\)/);
+  });
+
+  it("says so plainly when every run completed", () => {
+    const clean = [{ name: "rg-1", verdict: "healthy", seconds: 10,
+                     deviceRows: [{ name: "FG1", verdict: "healthy", failures: [] }] }];
+    const k = R.runKpis(clean);
+    expect(R.runHeadline(clean, k).text).toBe("All 1 run completed");
+    expect(R.runHeadline(clean, k).level).toBe("healthy");
+  });
+
+  it("an empty filtered tree is not an error", () => {
+    const k = R.runKpis([]);
+    expect(k.runs).toBe(0);
+    expect(k.successRate).toBe(0);
+    expect(R.runHeadline([], k).text).toBe("No runs in scope.");
+  });
+});
+
+describe("phase durations", () => {
+  it("a queued step reports no duration, even with timestamps on the record", () => {
+    const rows = R.phaseRows([{ stepNumber: 1, queueStatus: { itemValue: "Queued" },
+                                stepStartTimestamp: 10, stepStopTimestamp: 17 }]);
+    expect(rows[0].seconds).toBe(0);
+  });
+
+  it("a completed step still reports its derived duration", () => {
+    const rows = R.phaseRows([{ stepNumber: 1, queueStatus: { itemValue: "Complete" },
+                                stepStartTimestamp: 10, stepStopTimestamp: 17 }]);
+    expect(rows[0].seconds).toBe(7);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TAGS
+// ---------------------------------------------------------------------------
+describe("tags", () => {
+  test("tagList copes with every shape recordTags actually arrives in", () => {
+    // Through /api/query it is an array of plain strings; elsewhere the same
+    // field is an array of objects; on an untagged record it is null, not [].
+    expect(R.tagList({ recordTags: ["wave04"] })).toEqual(["wave04"]);
+    expect(R.tagList({ recordTags: [{ name: "wave04" }] })).toEqual(["wave04"]);
+    expect(R.tagList({ recordTags: [{ itemValue: "wave04" }] })).toEqual(["wave04"]);
+    expect(R.tagList({ recordTags: null })).toEqual([]);
+    expect(R.tagList({})).toEqual([]);
+    expect(R.tagList(null)).toEqual([]);
+  });
+
+  test("tagList dedupes case-insensitively and sorts, so a row does not reshuffle", () => {
+    expect(R.tagList({ recordTags: ["b", "A", "b", "", null, "  a  "] }))
+      .toEqual(["A", "b"]);
+  });
+
+  test("a run's tag set is its OWN tags plus its devices', kept distinguishable", () => {
+    const devices = [
+      { name: "d1", uuid: "u1", recordTags: ["edge"] },
+      { name: "d2", uuid: "u2", recordTags: ["edge", "lab"] }
+    ];
+    const agg = [
+      { device: "d1", grp: "g1", status: "Complete", total: 1, secs: 1 },
+      { device: "d2", grp: "g1", status: "Complete", total: 1, secs: 1 }
+    ];
+    const tree = R.groupTree(
+      [{ name: "g1", uuid: "g", recordTags: ["wave006"], createDate: 1 }],
+      agg, [], devices);
+    expect(tree[0].ownTags).toEqual(["wave006"]);
+    expect(tree[0].deviceTags).toEqual(["edge", "lab"]);
+    // The union is what the row renders; the two halves stay separate so the
+    // template can draw "this run IS wave006" differently from "it contains
+    // something tagged edge".
+    expect(tree[0].tags).toEqual(["wave006", "edge", "lab"]);
+  });
+
+  test("allTags counts RUNS, because the chip sits above a list of runs", () => {
+    const tree = [
+      { name: "a", tags: ["wave04", "edge"] },
+      { name: "b", tags: ["wave04"] },
+      { name: "c", tags: [] }
+    ];
+    // wave04 is on two runs even if it is on twenty devices inside them: a
+    // chip reading 2 must select 2 rows.
+    expect(R.allTags(tree)).toEqual([
+      { name: "wave04", count: 2 },
+      { name: "edge", count: 1 }
+    ]);
+  });
+
+  test("filtering on a run's OWN tag keeps the whole batch, not a subset", () => {
+    // The wave tag lives on the run. Every device in it belongs to that wave,
+    // so narrowing to the devices that happen to repeat the tag would hide
+    // most of the batch the operator asked for.
+    const tree = [{
+      name: "g1", ownTags: ["wave006"], tags: ["wave006", "edge"],
+      deviceRows: [
+        { name: "d1", verdict: "healthy", tags: ["edge"], key: "g1::d1" },
+        { name: "d2", verdict: "healthy", tags: [], key: "g1::d2" }
+      ]
+    }];
+    const out = R.filterGroups(tree, "", {}, { wave006: true });
+    expect(out).toHaveLength(1);
+    expect(out[0].deviceRows.map((d) => d.name)).toEqual(["d1", "d2"]);
+  });
+
+  test("filtering on a DEVICE tag narrows to the devices carrying it", () => {
+    const tree = [{
+      name: "g1", ownTags: [], tags: ["edge", "core"],
+      deviceRows: [
+        { name: "d1", verdict: "healthy", tags: ["edge"], key: "g1::d1" },
+        { name: "d2", verdict: "healthy", tags: ["core"], key: "g1::d2" }
+      ]
+    }];
+    const out = R.filterGroups(tree, "", {}, { edge: true });
+    expect(out[0].deviceRows.map((d) => d.name)).toEqual(["d1"]);
+  });
+
+  test("a run carrying none of the wanted tags drops out entirely", () => {
+    const tree = [
+      { name: "g1", ownTags: ["wave04"], tags: ["wave04"], deviceRows: [] },
+      { name: "g2", ownTags: ["wave99"], tags: ["wave99"], deviceRows: [] }
+    ];
+    expect(R.filterGroups(tree, "", {}, { wave04: true }).map((g) => g.name))
+      .toEqual(["g1"]);
+  });
+
+  test("several tags read as OR, the way a row of chips looks", () => {
+    const tree = [
+      { name: "g1", ownTags: ["wave04"], tags: ["wave04"], deviceRows: [] },
+      { name: "g2", ownTags: ["wave06"], tags: ["wave06"], deviceRows: [] },
+      { name: "g3", ownTags: ["wave99"], tags: ["wave99"], deviceRows: [] }
+    ];
+    expect(R.filterGroups(tree, "", {}, { wave04: true, wave06: true })
+      .map((g) => g.name)).toEqual(["g1", "g2"]);
+  });
+
+  test("tags join the free-text haystack", () => {
+    const tree = [{
+      name: "g1", ownTags: [], tags: ["edge"],
+      deviceRows: [{ name: "d1", verdict: "healthy", tags: ["edge"], key: "g1::d1" }]
+    }];
+    expect(R.filterGroups(tree, "edge", {}, {})).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TIME RANGE
+// ---------------------------------------------------------------------------
+describe("time range", () => {
+  test("the range start is an ISO string -- epoch is a 500 from the query API", () => {
+    // Live-verified: `createDate gte <number>` returns a DriverException 500
+    // even though createDate is STORED as an epoch float. Sending the number
+    // the record carries takes the whole widget down, so the encoding is
+    // pinned here rather than left to a reviewer to remember.
+    const iso = R.rangeStartISO("7d", new Date("2026-09-15T12:00:00Z"));
+    expect(iso).toBe("2026-09-08T12:00:00Z");
+    expect(typeof iso).toBe("string");
+    expect(iso).not.toMatch(/^\d+$/);
+  });
+
+  test("every offered range resolves, and 'all' means no filter at all", () => {
+    R.RANGES.forEach((r) => {
+      const iso = R.rangeStartISO(r.id, new Date("2026-09-15T12:00:00Z"));
+      if (r.days) expect(iso).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      else expect(iso).toBe("");
+    });
+    expect(R.rangeStartISO("all")).toBe("");
+    // An unknown id must not silently become "everything since 1970".
+    expect(R.rangeStartISO("nonsense")).toBe("");
+  });
+
+  test("the default range is a week", () => {
+    expect(R.rangeById("7d").days).toBe(7);
+    expect(R.rangeLabel("7d")).toBe("7 days");
+  });
+});
+
+test("a device repeating the run's own tag is not drawn twice on the row", () => {
+  // Devices are usually tagged with the wave they were dispatched in, so the
+  // run tag and the device tag are the same string. Rendered as both a solid
+  // and a dashed chip it reads as a duplicate-rendering bug.
+  const devices = [{ name: "d1", uuid: "u1", recordTags: ["wave006", "edge"] }];
+  const agg = [{ device: "d1", grp: "g1", status: "Complete", total: 1, secs: 1 }];
+  const tree = R.groupTree(
+    [{ name: "g1", uuid: "g", recordTags: ["wave006"], createDate: 1 }],
+    agg, [], devices);
+  expect(tree[0].ownTags).toEqual(["wave006"]);
+  expect(tree[0].deviceTags).toEqual(["edge"]);
+  // The filterable set still contains both.
+  expect(tree[0].tags).toEqual(["wave006", "edge"]);
+  // and filtering on it still finds the run
+  expect(R.filterGroups(tree, "", {}, { wave006: true })).toHaveLength(1);
+});
+
+// ---------------------------------------------------------------------------
+// THE FACET MODEL. The report's axes are now the ones the DATA has -- run
+// group, device, step, automation action, status, exception -- and not a
+// guess about what the automation was for.
+// ---------------------------------------------------------------------------
+describe("the facet model", () => {
+  const AGG = [
+    { grp: "rg-1", device: "FG1", action: "Upgrade Firmware", status: "Complete",
+      exception: "OK", secs: 30, n: 3 },
+    { grp: "rg-1", device: "FG2", action: "Diff Interfaces", status: "Fail",
+      exception: "Exceptions Found", secs: 5, n: 1 },
+    { grp: "rg-2", device: "FG1", action: "Diff Interfaces", status: "Complete",
+      exception: "OK", secs: 8, n: 2 }
+  ];
+  const GROUPS = [
+    { name: "rg-1", totalSteps: 6, complete: 3, tags: ["wave01"], createDate: 200 },
+    { name: "rg-2", totalSteps: 2, complete: 2, tags: ["wave02"], createDate: 100 }
+  ];
+  const build = () => R.attachFacts(GROUPS, R.stepFacts(AGG));
+  const sel = (o) => Object.assign(
+    { group: {}, tag: {}, device: {}, action: {}, status: {}, exception: {} }, o);
+
+  it("turns the aggregate into facts and hangs them off their run", () => {
+    const tree = build();
+    expect(tree[0].devices).toEqual(["FG1", "FG2"]);
+    expect(tree[0].actions).toEqual(["Diff Interfaces", "Upgrade Firmware"]);
+    expect(tree[0].exceptions).toEqual(["Exceptions Found", "OK"]);
+    expect(tree[0].stepsSeen).toBe(4);
+  });
+
+  it("keeps a null facet value as a visible chip rather than dropping the row", () => {
+    // A step with no automation action attached is a real thing on the box,
+    // and an absent chip would silently take its steps out of every count.
+    const f = R.stepFacts([{ grp: "rg-1", device: "FG1", action: null,
+                             status: "Complete", exception: null, n: 1 }]);
+    expect(f[0].action).toBe("(none)");
+    expect(f[0].exception).toBe("(none)");
+  });
+
+  it("counts every chip in RUNS, so a chip reading 2 selects 2 rows", () => {
+    const v = R.facetVocab(build());
+    expect(v.device.find((x) => x.name === "FG1").count).toBe(2);
+    expect(v.device.find((x) => x.name === "FG2").count).toBe(1);
+    expect(v.action.find((x) => x.name === "Diff Interfaces").count).toBe(2);
+    expect(v.tag.map((t) => t.name).sort()).toEqual(["wave01", "wave02"]);
+    expect(v.group.map((g) => g.name)).toEqual(["rg-2", "rg-1"]);
+  });
+
+  it("ORs within an axis and ANDs across them", () => {
+    const tree = build();
+    // Either device -> both runs.
+    expect(R.filterRunGroups(tree, sel({ device: { FG1: true, FG2: true } }))
+      .map((g) => g.name)).toEqual(["rg-1", "rg-2"]);
+    // FG1 doing Diff Interfaces happens only in rg-2. Testing the two axes
+    // independently would ALSO keep rg-1 (it has FG1, and it has Diff
+    // Interfaces -- on a different device), and the step list under it would
+    // then be empty: a row matching nothing you asked for.
+    expect(R.filterRunGroups(tree, sel({
+      device: { FG1: true }, action: { "Diff Interfaces": true }
+    })).map((g) => g.name)).toEqual(["rg-2"]);
+  });
+
+  it("filters on step status and on step exception status separately", () => {
+    const tree = build();
+    expect(R.filterRunGroups(tree, sel({ status: { Fail: true } }))
+      .map((g) => g.name)).toEqual(["rg-1"]);
+    // NOT the same axis: a step can be Complete and still have found
+    // something. Collapsing the two loses exactly the finding the run was
+    // dispatched to make.
+    expect(R.filterRunGroups(tree, sel({ exception: { "Exceptions Found": true } }))
+      .map((g) => g.name)).toEqual(["rg-1"]);
+    expect(R.filterRunGroups(tree, sel({ exception: { OK: true } }))
+      .map((g) => g.name)).toEqual(["rg-1", "rg-2"]);
+  });
+
+  it("a run survives on ANY matching step, and carries only those steps", () => {
+    const g = R.filterRunGroups(build(), sel({ status: { Fail: true } }))[0];
+    expect(g.name).toBe("rg-1");
+    expect(g.factsView).toHaveLength(1);
+    expect(g.narrowed).toBe(true);
+    expect(g.steps.total).toBe(1);
+  });
+
+  it("keeps a run with no steps yet under an empty or name filter, never under a step one", () => {
+    const tree = R.attachFacts([{ name: "rg-9", totalSteps: 4, complete: 0, tags: [] }], []);
+    expect(R.filterRunGroups(tree, sel({})).map((g) => g.name)).toEqual(["rg-9"]);
+    expect(R.filterRunGroups(tree, sel({ group: { "rg-9": true } }))).toHaveLength(1);
+    // It is not an answer to a question about steps it does not have.
+    expect(R.filterRunGroups(tree, sel({ status: { Complete: true } }))).toHaveLength(0);
+  });
+
+  it("progresses against the run's DECLARED total until a filter narrows it", () => {
+    const [rg1] = R.filterRunGroups(build(), sel({}));
+    // 6 declared steps, 3 complete -- the run's own arithmetic, which counts
+    // steps that have not produced a record yet.
+    expect(rg1.progress).toEqual({ total: 6, complete: 3, percent: 50 });
+    // Narrowed to one action, the declared total is the WRONG denominator: it
+    // would draw 3 of 6 for a filter that selected 3 of 3.
+    const [only] = R.filterRunGroups(build(), sel({ action: { "Upgrade Firmware": true } }));
+    expect(only.progress).toEqual({ total: 3, complete: 3, percent: 100 });
+  });
+
+  it("summarises the runs ON SCREEN, not the fetch", () => {
+    const all = R.runSummary(R.filterRunGroups(build(), sel({})));
+    expect(all.runs).toBe(2);
+    expect(all.devices).toBe(2);
+    expect(all.actions).toBe(2);
+    expect(all.steps).toBe(6);
+    expect(all.failed).toBe(1);
+    expect(all.exceptions).toBe(1);
+    // Narrow it and every number follows. This widget already shipped a
+    // summary that described the fetch while the list described the filter --
+    // a "0 failed" tile directly above a list containing two failures.
+    const one = R.runSummary(R.filterRunGroups(build(), sel({ device: { FG2: true } })));
+    expect(one.runs).toBe(1);
+    expect(one.steps).toBe(1);
+    expect(one.failed).toBe(1);
+    expect(one.actions).toBe(1);
+  });
+
+  it("names steps and actions, never an outcome the automation may not have", () => {
+    const view = R.filterRunGroups(build(), sel({}));
+    const line = R.runVerdictLine(view, R.runSummary(view));
+    expect(line.text + " " + line.detail).not.toMatch(/upgrad/i);
+    expect(line.level).toBe("failed");
+  });
+
+  it("calls a clean finished run complete, and a flagged one an exception", () => {
+    const clean = R.filterRunGroups(build(), sel({ group: { "rg-2": true } }));
+    expect(clean[0].verdict).toBe("healthy");
+    const flagged = R.withFacts(
+      { name: "x", totalSteps: 1 },
+      [{ group: "x", device: "d", action: "a", status: "Complete",
+         exception: "Exceptions Found", steps: 1, seconds: 1 }]);
+    expect(flagged.verdict).toBe("exception");
+  });
+
+  it("orders the step list by device then step number", () => {
+    const rows = R.groupStepRows([
+      { device: "FG2", stepNumber: 1, step: "B", action: "a", status: "Complete", exception: "OK", secs: 1 },
+      { device: "FG1", stepNumber: 2, step: "C", action: "a", status: "Fail", exception: "OK", secs: 2 },
+      { device: "FG1", stepNumber: 1, step: "A", action: "a", status: "Complete", exception: "Exceptions Found", secs: 3 }
+    ]);
+    expect(rows.map((r) => r.device + r.stepNumber)).toEqual(["FG11", "FG12", "FG21"]);
+    expect(rows[1].bad).toBe(true);
+    expect(rows[0].flagged).toBe(true);
+    // ngRepeat:dupes throws on a repeated track-by key.
+    expect(new Set(rows.map((r) => r.key)).size).toBe(3);
+  });
+
+  it("narrows an expanded run's step list by the same chips", () => {
+    const rows = R.groupStepRows([
+      { device: "FG1", stepNumber: 1, step: "A", action: "Upgrade Firmware", status: "Complete", exception: "OK" },
+      { device: "FG2", stepNumber: 1, step: "A", action: "Upgrade Firmware", status: "Fail", exception: "OK" }
+    ]);
+    expect(R.filterStepRows(rows, sel({ status: { Fail: true } }))).toHaveLength(1);
+    expect(R.filterStepRows(rows, sel({}))).toHaveLength(2);
+  });
+});

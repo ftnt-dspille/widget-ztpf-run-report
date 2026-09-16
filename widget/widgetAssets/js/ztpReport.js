@@ -56,6 +56,36 @@
   R.statusColor = statusColor;
 
   /** A related record can arrive as an object, a one-element array, or null. */
+  /** `recordTags` is the platform's tag field, and it does NOT come back in
+   *  one shape. On a record fetched through /api/query it serialises as a
+   *  plain array of strings; elsewhere the same field arrives as an array of
+   *  {name}/{itemValue} objects, and on an untagged record it is null rather
+   *  than []. Normalising in one place keeps that mess out of the templates,
+   *  where a `.name` on a string silently renders nothing.
+   *
+   *  Order is normalised too (case-insensitive), so a tag row redraws to the
+   *  same DOM across refreshes instead of shuffling under the cursor. */
+  function tagList(rec) {
+    var raw = rec && rec.recordTags;
+    if (!raw) return [];
+    if (!isArray(raw)) raw = [raw];
+    var seen = {}, out = [];
+    raw.forEach(function (t) {
+      var name = typeof t === "string" ? t
+        : (t && (t.name || t.itemValue || t.tag)) || "";
+      name = String(name).trim();
+      if (!name || seen[name.toLowerCase()]) return;
+      seen[name.toLowerCase()] = true;
+      out.push(name);
+    });
+    return out.sort(function (a, b) {
+      return a.toLowerCase().localeCompare(b.toLowerCase());
+    });
+  }
+  R.tagList = tagList;
+
+  function isArray(v) { return Object.prototype.toString.call(v) === "[object Array]"; }
+
   function relName(rel) {
     if (!rel) return "";
     if (Array.isArray(rel)) return rel.length ? relName(rel[0]) : "";
@@ -287,6 +317,7 @@
       manager: relName(d.ztpfManagers),
       connectionStatus: d.connectionStatus || "", configStatus: d.configStatus || "",
       running: !!d.ztpfRunning,
+      tags: tagList(d),
       latestGroup: (d.ztpfArtifacts && d.ztpfArtifacts.ztfGroup) || "",
       counts: {}, total: 0, complete: 0, failed: 0, pending: 0, running_: 0,
       seconds: 0, failures: [], steps: [], groups: {}, verdict: "no-data"
@@ -432,6 +463,7 @@
         runtime: runtimeText(g),
         seconds: runtimeSeconds(g),
         running: !!g.ztpfRunning,
+        tags: tagList(g),
         devices: seen.sort(),
         createDate: Number(g.createDate) || 0
       };
@@ -471,6 +503,7 @@
         runtime: runtimeText(g),
         seconds: runtimeSeconds(g),
         running: !!g.ztpfRunning,
+        tags: tagList(g),
         devices: seen.sort(),
         createDate: Number(g.createDate) || 0
       };
@@ -479,6 +512,405 @@
     return limit > 0 ? rows.slice(0, limit) : rows;
   }
   R.runGroupRowsFromAggregate = runGroupRowsFromAggregate;
+
+  // ---- group -> device -> phase hierarchy --------------------------------
+  /** The run group is the unit people actually dispatch: one ZTP run pushes a
+   *  batch of devices, and the question afterwards is "how did THAT run go, and
+   *  which of its devices are stuck where". The flat device table answered a
+   *  different question -- "what is wrong anywhere in the fleet" -- and buried
+   *  the batch that a human just kicked off under every device that ever ran.
+   *
+   *  The whole first level of this hierarchy is FREE. The step aggregate is
+   *  already grouped by {device, grp, status}, which is exactly a group x device
+   *  x status cube: the per-device rows inside a group are a reshape of rows we
+   *  already have, not a second request. Only the PHASE list -- which named step
+   *  passed and which failed -- needs step records, and that is fetched lazily
+   *  per (group, device) when someone expands one. See the controller's
+   *  loadPhases.
+   */
+  function groupDeviceRows(aggRows, failures, deviceIndex) {
+    var idx = deviceIndex || {};
+    var byGroup = {};
+
+    function rowFor(bucket, g, dn) {
+      var row = bucket[dn];
+      if (row) return row;
+      // The device record supplies the identity columns (IP, platform, and the
+      // uuid a deep link needs); the cube supplies the counts. A device the
+      // device fetch never returned still gets a row -- dropping it would make
+      // the group's device count disagree with the rows listed under it.
+      row = bucket[dn] = blankRow(idx[dn] || { name: dn });
+      if (!idx[dn]) row.orphan = true;
+      row.group = g;
+      return row;
+    }
+
+    (aggRows || []).forEach(function (r) {
+      var g = r && r.grp, dn = r && r.device;
+      if (!g || !dn) return;
+      var row = rowFor(byGroup[g] || (byGroup[g] = {}), g, dn);
+      var st = r.status || "Unknown";
+      var n = Number(r.total) || 0;
+      row.counts[st] = (row.counts[st] || 0) + n;
+      row.total += n;
+      row.seconds += Number(r.secs) || 0;
+      if (st === "Complete") row.complete += n;
+      else if (st === "Fail") row.failed += n;
+      else if (st === "Running") row.running_ += n;
+      else if (PENDING[st]) row.pending += n;
+    });
+
+    // Failure detail is scoped to the group it happened IN -- not to the
+    // device's latest run, the way the flat table scopes it. Inside a group the
+    // only failures that belong on a row are that run's.
+    (failures || []).forEach(function (s) {
+      var dn = stepDevice(s), g = stepGroup(s);
+      if (!dn || !g) return;
+      // A failure in a group the aggregate never reported is still real: the
+      // aggregate can be silently truncated, the failures fetch is complete by
+      // construction (its filter IS queueStatus eq Fail).
+      var row = rowFor(byGroup[g] || (byGroup[g] = {}), g, dn);
+      row.failures.push({
+        device: dn, group: g,
+        stepNumber: Number(s.stepNumber) || 0,
+        name: s.name || "", triggerKey: s.triggerKey || "",
+        message: s.outputStatusMessage || "",
+        when: Number(s.stepStopTimestamp) || Number(s.modifyDate) || 0,
+        uuid: s.uuid || ""
+      });
+    });
+
+    var out = {};
+    Object.keys(byGroup).forEach(function (g) {
+      var rows = Object.keys(byGroup[g]).map(function (k) { return byGroup[g][k]; });
+      rows.forEach(function (r) {
+        r.groupCount = 1;
+        r.shownGroup = g;
+        r.failures.sort(function (a, b) { return a.stepNumber - b.stepNumber; });
+        r.successRate = r.total ? Math.round((r.complete / r.total) * 1000) / 10 : 0;
+        r.verdict = deviceVerdict(r);
+        r.ribbon = ribbonFromCounts(r);
+        // The expand/lazy-fetch key. A device name is NOT unique across the
+        // hierarchy -- the same device appears in every run it took part in --
+        // so keying expansion or the phase cache by name alone would open the
+        // same device in every group at once.
+        r.key = g + "::" + r.name;
+      });
+      rows.sort(sortRows);
+      out[g] = rows;
+    });
+    return out;
+  }
+  R.groupDeviceRows = groupDeviceRows;
+
+  /** Index a device-record fetch by name, so the hierarchy can hang identity
+   *  columns off the aggregate's bare device name. */
+  function indexDevices(devices) {
+    var idx = {};
+    (devices || []).forEach(function (d) { if (d && d.name) idx[d.name] = d; });
+    return idx;
+  }
+  R.indexDevices = indexDevices;
+
+  /** Run-group rows with their device rows attached and a verdict of their own.
+   *  This is what the Groups layout renders top to bottom. */
+  function groupTree(groupRows, aggRows, failures, devices) {
+    var perGroup = groupDeviceRows(aggRows, failures, indexDevices(devices));
+    return (groupRows || []).map(function (g) {
+      var rows = perGroup[g.name] || [];
+      var tally = { failed: 0, running: 0, pending: 0, healthy: 0, "no-data": 0 };
+      rows.forEach(function (r) { tally[r.verdict] = (tally[r.verdict] || 0) + 1; });
+      var out = shallow({}, g);
+      out.deviceRows = rows;
+      out.tally = tally;
+      out.devicesSeen = rows.length;
+      // The group's own totalDevices wins when it is larger: a device that was
+      // dispatched but has not produced a single step record yet is still in
+      // the run, and belongs in the denominator.
+      out.deviceTotal = Math.max(Number(g.totalDevices) || 0, rows.length);
+      out.verdict = groupVerdict(out);
+      // PRECOMPUTED, not called from the template. `ng-repeat="s in groupBar(g)"`
+      // builds a new array every digest, ng-repeat sees a changed collection
+      // every time, and the digest never settles -- $rootScope:infdig, which
+      // presents as a page that renders its text but never applies an ng-class
+      // (Angular bails out before those watchers run, so every verdict colour
+      // silently disappears). Same trap the VERDICTS constant exists for.
+      out.bar = groupBar(out);
+      // A run carries a tag of its own (the wave it belongs to) AND pulls in
+      // whatever its devices are tagged with. Both matter on the run row: the
+      // run tag says which batch this was, the device tags say what kind of
+      // kit is in it. Showing only one of the two makes a tagged fleet look
+      // untagged, so the row renders the union and remembers which is which.
+      // `g` here is a run-group ROW, which has already normalised recordTags
+      // into `tags` -- reading recordTags off it again finds nothing. The
+      // tagList fallback keeps this honest if a raw record is ever passed in.
+      out.ownTags = (g.tags && g.tags.length) ? g.tags : tagList(g);
+      // Device tags EXCLUDE the run's own. A device usually repeats the wave
+      // tag of the run it was dispatched in, and drawing that twice on one row
+      // -- once solid, once dashed -- is just noise that reads like a bug.
+      out.deviceTags = withoutTags(unionTags(rows), out.ownTags);
+      out.tags = mergeTags(out.ownTags, out.deviceTags);
+      out.strip = rows.map(function (r) {
+        return { name: r.name, color: verdictColor(r.verdict), verdict: r.verdict };
+      });
+      return out;
+    });
+  }
+  R.groupTree = groupTree;
+
+  /** Every distinct tag across the device rows of one run. */
+  function unionTags(rows) {
+    var seen = {}, out = [];
+    (rows || []).forEach(function (r) {
+      (r.tags || []).forEach(function (t) {
+        if (seen[t.toLowerCase()]) return;
+        seen[t.toLowerCase()] = true;
+        out.push(t);
+      });
+    });
+    return out.sort(function (a, b) { return a.toLowerCase().localeCompare(b.toLowerCase()); });
+  }
+  R.unionTags = unionTags;
+
+  function mergeTags(a, b) {
+    var seen = {}, out = [];
+    (a || []).concat(b || []).forEach(function (t) {
+      if (!t || seen[t.toLowerCase()]) return;
+      seen[t.toLowerCase()] = true;
+      out.push(t);
+    });
+    return out;
+  }
+  R.mergeTags = mergeTags;
+
+  function withoutTags(list, drop) {
+    var skip = {};
+    (drop || []).forEach(function (t) { skip[String(t).toLowerCase()] = true; });
+    return (list || []).filter(function (t) { return !skip[String(t).toLowerCase()]; });
+  }
+  R.withoutTags = withoutTags;
+
+  /** The tag vocabulary for the filter bar, commonest first then alphabetical.
+   *
+   *  Counted in RUNS, not devices, because the bar sits above a list of runs
+   *  and a chip reading 12 must select 12 rows. Counting tag uses instead
+   *  would put "wave04 (37)" above a filter that yields four runs -- the same
+   *  class of self-contradicting number as the failed-count bug. */
+  function allTags(tree) {
+    var n = {};
+    (tree || []).forEach(function (g) {
+      (g.tags || []).forEach(function (t) { n[t] = (n[t] || 0) + 1; });
+    });
+    return Object.keys(n).map(function (t) { return { name: t, count: n[t] }; })
+      .sort(function (a, b) {
+        return (b.count - a.count) || a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      });
+  }
+  R.allTags = allTags;
+
+  /** Does this run, or any device in it, carry one of the wanted tags?
+   *  OR within the tag set: picking wave04 and wave006 asks for both waves,
+   *  which is what a row of chips reads as. */
+  function groupHasTag(g, want) {
+    if (!want || !want.length) return true;
+    for (var i = 0; i < want.length; i++) {
+      var w = String(want[i]).toLowerCase();
+      var own = (g.tags || []);
+      for (var j = 0; j < own.length; j++) {
+        if (String(own[j]).toLowerCase() === w) return true;
+      }
+    }
+    return false;
+  }
+  R.groupHasTag = groupHasTag;
+
+  function deviceHasTag(r, want) {
+    if (!want || !want.length) return true;
+    for (var i = 0; i < want.length; i++) {
+      var w = String(want[i]).toLowerCase();
+      var own = (r.tags || []);
+      for (var j = 0; j < own.length; j++) {
+        if (String(own[j]).toLowerCase() === w) return true;
+      }
+    }
+    return false;
+  }
+  R.deviceHasTag = deviceHasTag;
+
+  // This module is deliberately framework-free, so a two-line shallow copy
+  // stands in for angular.extend.
+  function shallow(dst, src) {
+    for (var k in src) if (Object.prototype.hasOwnProperty.call(src, k)) dst[k] = src[k];
+    return dst;
+  }
+
+  /** One word for a whole run. Same precedence as a device: anything failed
+   *  outranks anything moving, which outranks waiting. Note it reads the DEVICE
+   *  tally, not the step percentage: a group at 100% step completion that
+   *  contains a failed device is not a success, and reading
+   *  `totalStepsCompletePercent` alone is exactly how that gets called one. */
+  function groupVerdict(g) {
+    if (!g) return "no-data";
+    var t = g.tally || {};
+    if ((t.failed || 0) > 0 || (g.failed || 0) > 0) return "failed";
+    if (g.running || (t.running || 0) > 0) return "running";
+    if ((t.pending || 0) > 0) return "pending";
+    if ((t.healthy || 0) > 0) return "healthy";
+    return "no-data";
+  }
+  R.groupVerdict = groupVerdict;
+
+  /** The ordered phase list for one device in one run -- the bottom of the
+   *  drill-down, built from the lazily fetched step records. `ok` / `bad` are
+   *  precomputed rather than left to the template, because a template that
+   *  tests status strings inline is where the "Fail" vs "Failed" spelling bug
+   *  gets reintroduced. */
+  function phaseRows(steps) {
+    return (steps || []).map(function (s, i) {
+      var st = stepStatus(s) || "Unknown";
+      var id = stepRecordId(s);
+      return {
+        // A STABLE, unique identity for `track by`. Without one, ng-repeat
+        // rebuilds every <li> on each refresh and the list visibly flashes;
+        // with a non-unique one Angular throws ngRepeat:dupes. The uuid is
+        // both when it is present -- the index only backstops a record that
+        // arrived without any id at all.
+        key: id || ("i" + i + ":" + (Number(s.stepNumber) || 0)),
+        stepNumber: Number(s.stepNumber) || 0,
+        name: s.name || "(unnamed step)",
+        triggerKey: s.triggerKey || "",
+        status: st,
+        color: ribbonColor(st),
+        ok: st === "Complete",
+        bad: st === "Fail",
+        active: st === "Running",
+        message: s.outputStatusMessage || "",
+        // A step that has not run has not taken any time. Timestamps can be
+        // present on a queued record (staged, then re-queued), and reporting
+        // "7s" next to QUEUED reads as a step that ran and is somehow still
+        // waiting.
+        seconds: (st === "Complete" || st === "Fail" || st === "Running")
+          ? stepSeconds(s) : 0,
+        when: Number(s.stepStopTimestamp) || Number(s.createDate) || 0,
+        uuid: id
+      };
+    }).sort(function (a, b) { return a.stepNumber - b.stepNumber; });
+  }
+  R.phaseRows = phaseRows;
+
+  /** uuid preferred, else the @id tail -- a step record fetched through the
+   *  query endpoint sometimes carries only the IRI. */
+  function stepRecordId(s) {
+    if (!s) return "";
+    if (s.uuid) return s.uuid;
+    if (s["@id"]) { var p = String(s["@id"]).split("/"); return p[p.length - 1]; }
+    return s.id != null ? String(s.id) : "";
+  }
+  R.stepRecordId = stepRecordId;
+
+  /** A run's progress as one bar, in the same four-colour vocabulary the device
+   *  bars use -- but counted over that group's DEVICES. */
+  function groupBar(g) {
+    var rows = (g && g.deviceRows) || [];
+    var t = rows.length || 1;
+    var c = (g && g.tally) || {};
+    return [
+      { key: "healthy", value: c.healthy || 0, pct: (c.healthy || 0) / t * 100, color: verdictColor("healthy") },
+      { key: "running", value: c.running || 0, pct: (c.running || 0) / t * 100, color: verdictColor("running") },
+      { key: "pending", value: c.pending || 0, pct: (c.pending || 0) / t * 100, color: verdictColor("pending") },
+      { key: "failed",  value: c.failed  || 0, pct: (c.failed  || 0) / t * 100, color: verdictColor("failed") }
+    ].filter(function (s) { return s.value > 0; });
+  }
+  R.groupBar = groupBar;
+
+  /** Free-text + verdict filter over the hierarchy. A group SURVIVES if its own
+   *  name matches or if any device under it matches, and when it survives on a
+   *  device match it is returned carrying ONLY the matching devices -- typing a
+   *  device name should show you that device's run, not its run plus forty
+   *  siblings you did not ask about. The returned groups are copies, so
+   *  narrowing the view never mutates the built tree. */
+  function filterGroups(tree, query, verdicts, tags) {
+    var q = (query || "").trim().toLowerCase();
+    var want = verdicts && Object.keys(verdicts).filter(function (k) { return verdicts[k]; });
+    var hasVerdict = !!(want && want.length);
+    var wantTags = tags && Object.keys(tags).filter(function (k) { return tags[k]; });
+    var hasTag = !!(wantTags && wantTags.length);
+    if (!q && !hasVerdict && !hasTag) return tree || [];
+    var out = [];
+    (tree || []).forEach(function (g) {
+      // A tag filter is answered by the RUN first. When the tag is the run's
+      // own (the wave), every device in it belongs to that wave and the run
+      // survives whole; narrowing to the subset of devices that happen to
+      // repeat the tag on themselves would hide most of the batch you asked
+      // for. Only when the run does not carry the tag itself does the filter
+      // fall through to its devices.
+      if (hasTag && !groupHasTag(g, wantTags)) return;
+      var tagIsOwn = !hasTag || groupHasTag({ tags: g.ownTags }, wantTags);
+      var byName = !!q && String(g.name || "").toLowerCase().indexOf(q) !== -1;
+      var kept = (g.deviceRows || []).filter(function (r) {
+        if (hasVerdict && want.indexOf(r.verdict) === -1) return false;
+        if (hasTag && !tagIsOwn && !deviceHasTag(r, wantTags)) return false;
+        // A text hit on the GROUP NAME keeps every device in it -- you asked
+        // for the run, so you get the run (still narrowed by any verdict chip).
+        if (!q || byName) return true;
+        return deviceHaystack(r).indexOf(q) !== -1;
+      });
+      if (kept.length) out.push(withDevices(g, kept));
+      // A group whose name matches but that has no device rows at all (nothing
+      // dispatched yet) is still a real answer to the search, as long as no
+      // verdict chip is narrowing to a state it cannot have.
+      else if ((byName || (hasTag && !q)) && !hasVerdict) out.push(withDevices(g, []));
+    });
+    return out;
+  }
+  R.filterGroups = filterGroups;
+
+  function deviceHaystack(r) {
+    return [r.name, r.managementIP, r.platform, r.firmware, r.adom, r.manager,
+            r.connectionStatus, r.shownGroup, r.verdict]
+      .concat(r.tags || [])
+      .concat((r.failures || []).map(function (x) {
+        return x.name + " " + x.message + " " + x.triggerKey;
+      }))
+      .join(" ").toLowerCase();
+  }
+
+  function withDevices(g, rows) {
+    var c = shallow({}, g);
+    c.deviceRows = rows;
+    c.devicesSeen = rows.length;
+    // The bar and the tally describe what is ON SCREEN. Carrying the unfiltered
+    // ones over would draw a four-device bar above one visible device.
+    var tally = { failed: 0, running: 0, pending: 0, healthy: 0, "no-data": 0 };
+    rows.forEach(function (r) { tally[r.verdict] = (tally[r.verdict] || 0) + 1; });
+    c.tally = tally;
+    c.bar = groupBar(c);
+    // The DEVICE tag set describes what is on screen, same rule as the bar --
+    // but the run's OWN tag is a property of the run and survives filtering.
+    c.deviceTags = withoutTags(unionTags(rows), c.ownTags);
+    c.tags = mergeTags(c.ownTags, c.deviceTags);
+    return c;
+  }
+
+  /** The hierarchy as one flat CSV: a row per device per run, so the export
+   *  carries the same group-first shape the screen does. */
+  R.csvGroupDevices = function (tree) {
+    var rows = [];
+    (tree || []).forEach(function (g) {
+      (g.deviceRows || []).forEach(function (r) {
+        rows.push([g.name, g.createDate ? new Date(g.createDate * 1000).toISOString() : "",
+                   r.name, r.managementIP, r.platform, r.firmware, r.verdict,
+                   r.total, r.complete, r.failed, r.pending, r.running_,
+                   r.successRate, humanSeconds(r.seconds),
+                   (r.failures || []).map(function (f) {
+                     return "#" + f.stepNumber + " " + f.name + ": " + (f.message || "");
+                   }).join(" | ")]);
+      });
+    });
+    return toCsv(["Run group", "Created", "Device", "Management IP", "Platform",
+                  "Firmware", "Verdict", "Steps", "Complete", "Failed", "Pending",
+                  "Running", "Success rate %", "Duration", "Failures"], rows);
+  };
 
   // ---- KPIs --------------------------------------------------------------
   function kpis(devRows, groupRows, steps) {
@@ -508,7 +940,7 @@
       successRate: totalSteps ? Math.round((completeSteps / totalSteps) * 1000) / 10 : 0,
       devicesHealthy: devRows.filter(function (r) { return r.verdict === "healthy"; }).length,
       devicesPending: devRows.filter(function (r) { return r.verdict === "pending"; }).length,
-      //: THE headline rate: devices fully upgraded / devices in scope.
+      //: THE headline rate: devices that finished every step / devices in scope.
       deviceSuccessRate: devRows.length
         ? Math.round((devRows.filter(function (r) { return r.verdict === "healthy"; }).length /
                       devRows.length) * 1000) / 10
@@ -522,15 +954,18 @@
   // ---- device outcome ----------------------------------------------------
   /** The report's unit of success is the DEVICE, not the step. A fleet where
    *  980 of 1000 steps completed is not "98% healthy" if the 20 that failed are
-   *  spread across every device in it -- that fleet has upgraded nothing. Step
+   *  spread across every device in it -- that fleet has finished nothing. Step
    *  tallies still exist below (they answer "why did THIS device fail"), but
    *  every headline number, the donut and the success rate count devices. */
   var VERDICT = {
     failed:    { label: "Failed",      color: "#f2555a", order: 0 },
     running:   { label: "In progress", color: "#38bdf8", order: 1 },
     pending:   { label: "Queued",      color: "#5b6673", order: 2 },
-    healthy:   { label: "Upgraded",   color: "#35c98a", order: 3 },
-    "no-data": { label: "No data",     color: "#6b7280", order: 4 }
+    // "Complete", not "Upgraded". The verdict is about whether the automation
+    // FINISHED, and this report covers runs that never touch firmware.
+    exception: { label: "Exceptions",  color: "#f0a63a", order: 3 },
+    healthy:   { label: "Complete",    color: "#35c98a", order: 4 },
+    "no-data": { label: "No data",     color: "#6b7280", order: 5 }
   };
   R.VERDICT = VERDICT;
   function verdictColor(v) { return (VERDICT[v] || VERDICT["no-data"]).color; }
@@ -570,7 +1005,7 @@
       return {
         level: "failed",
         text: failed.length + " of " + rows.length + " device" +
-              (rows.length === 1 ? "" : "s") + " failed to upgrade",
+              (rows.length === 1 ? "" : "s") + " failed",
         detail: f ? worst.name + " stopped at step " + f.stepNumber + " -- " + f.name : worst.name,
         focus: worst
       };
@@ -579,20 +1014,165 @@
       return {
         level: "running",
         text: (running.length + pending.length) + " of " + rows.length +
-              " devices still upgrading",
-        detail: healthy.length + " upgraded, " + running.length + " running, " +
+              " devices still running",
+        detail: healthy.length + " complete, " + running.length + " running, " +
                 pending.length + " queued. No failures.",
         focus: running[0] || pending[0]
       };
     }
+    // NOTHING failed, nothing moving -- but "all complete" is only true if
+    // every device actually ran. A device with no steps in scope has verdict
+    // "no-data", and counting it as a success is how this banner came to read
+    // "All 18 devices complete" directly above a KPI tile reading 44.4%: 8
+    // devices had finished and 10 had never reported a step.
+    var nodata = rows.filter(function (r) { return r.verdict === "no-data"; });
+    if (nodata.length) {
+      return {
+        level: healthy.length ? "running" : "none",
+        text: healthy.length + " of " + rows.length + " devices complete",
+        detail: nodata.length + " device" + (nodata.length === 1 ? " has" : "s have") +
+                " no steps in scope -- nothing has been dispatched to " +
+                (nodata.length === 1 ? "it" : "them") + ".",
+        focus: nodata[0]
+      };
+    }
     return {
       level: "healthy",
-      text: "All " + rows.length + " devices upgraded",
+      text: "All " + rows.length + " devices complete",
       detail: "No device has a failed step in scope.",
       focus: null
     };
   }
   R.headline = headline;
+
+  // ---- run-scoped headline + KPIs ---------------------------------------
+  /** The Runs layout needs its OWN summary, and this is not a nicety.
+   *
+   *  The fleet roll-up above the list counts each device ONCE, in its LATEST
+   *  run. The list below counts every device in every run it took part in. So
+   *  a device that failed on Monday and succeeded on Tuesday is `healthy` in
+   *  the fleet roll-up and `failed` in Monday's run -- both true, both useful,
+   *  and completely baffling stacked on one screen: the KPI tile read "0
+   *  failed" while the Failed chip under it filtered the list down to a run
+   *  with two failed devices.
+   *
+   *  So when the list is about runs, everything above it is about runs too.
+   *  The unit here is the DEVICE RUN (a device in one run) -- the same thing
+   *  the rows and the chips count, which is the whole point. */
+  function runKpis(tree, totalRuns) {
+    var rows = tree || [];
+    var t = { failed: 0, running: 0, pending: 0, healthy: 0, "no-data": 0 };
+    var devices = {}, seen = 0;
+    rows.forEach(function (g) {
+      (g.deviceRows || []).forEach(function (r) {
+        t[r.verdict] = (t[r.verdict] || 0) + 1;
+        devices[r.name] = true;
+        seen += 1;
+      });
+    });
+    var timed = rows.filter(function (g) { return g.seconds > 0; });
+    var avg = timed.length
+      ? Math.round(timed.reduce(function (a, g) { return a + g.seconds; }, 0) / timed.length)
+      : 0;
+    return {
+      runs: rows.length,
+      runsTotal: totalRuns || rows.length,
+      runsFailed: rows.filter(function (g) { return g.verdict === "failed"; }).length,
+      runsRunning: rows.filter(function (g) { return g.verdict === "running"; }).length,
+      deviceRuns: seen,
+      devices: Object.keys(devices).length,
+      failed: t.failed, running: t.running, pending: t.pending, healthy: t.healthy,
+      noData: t["no-data"],
+      successRate: seen ? Math.round((t.healthy / seen) * 1000) / 10 : 0,
+      avgSeconds: avg,
+      avgRuntime: humanSeconds(avg)
+    };
+  }
+  R.runKpis = runKpis;
+
+  /** One sentence about the runs on screen, in the same precedence the rest of
+   *  the widget uses: a failure outranks progress, progress outranks done. */
+  function runHeadline(tree, k) {
+    var rows = tree || [];
+    if (!rows.length) return { level: "none", text: "No runs in scope.", detail: "", focus: null };
+    var failedRuns = rows.filter(function (g) { return g.verdict === "failed"; });
+    if (failedRuns.length) {
+      var worst = failedRuns[0];   // newest first, which is the one to act on
+      var d = (worst.deviceRows || []).filter(function (r) { return r.verdict === "failed"; })[0];
+      var f = d && d.failures && d.failures[0];
+      return {
+        level: "failed",
+        text: failedRuns.length + " of " + rows.length + " run" +
+              (rows.length === 1 ? "" : "s") + " had a device fail",
+        detail: f ? d.name + " stopped at step " + f.stepNumber + " -- " + f.name +
+                    " (" + worst.name + ")"
+                  : k.failed + " device runs failed",
+        focus: worst
+      };
+    }
+    var moving = k.running + k.pending;
+    if (moving) {
+      return {
+        level: "running",
+        text: moving + " device run" + (moving === 1 ? "" : "s") + " still in flight",
+        detail: k.healthy + " complete, " + k.running + " running, " + k.pending +
+                " queued, across " + rows.length + " runs. No failures.",
+        focus: rows.filter(function (g) { return g.verdict === "running"; })[0] || rows[0]
+      };
+    }
+    return {
+      level: "healthy",
+      text: "All " + rows.length + " run" + (rows.length === 1 ? "" : "s") + " completed",
+      detail: k.deviceRuns + " device run" + (k.deviceRuns === 1 ? "" : "s") +
+              " across " + k.devices + " device" + (k.devices === 1 ? "" : "s") +
+              ", no failures.",
+      focus: null
+    };
+  }
+  R.runHeadline = runHeadline;
+
+  // ---- time range --------------------------------------------------------
+  /** The ranges offered above the run list. `days: 0` means no date filter.
+   *
+   *  A ZTP operator reads this board to see what the last batch did, and a run
+   *  from six weeks ago is noise in that question -- but the widget shipped
+   *  with no date axis at all, so the list was "the newest N runs" for whatever
+   *  N the row limit happened to be, which answers a different question on a
+   *  quiet box than on a busy one. */
+  var RANGES = [
+    { id: "24h", label: "24 hours", days: 1 },
+    { id: "7d",  label: "7 days",   days: 7 },
+    { id: "30d", label: "30 days",  days: 30 },
+    { id: "90d", label: "90 days",  days: 90 },
+    { id: "all", label: "All time", days: 0 }
+  ];
+  R.RANGES = RANGES;
+
+  function rangeById(id) {
+    for (var i = 0; i < RANGES.length; i++) if (RANGES[i].id === id) return RANGES[i];
+    return null;
+  }
+  R.rangeById = rangeById;
+
+  /** The lower bound of a range as an ISO-8601 string, or "" for all time.
+   *
+   *  ISO, not epoch, and that is not a style choice: `createDate gte <number>`
+   *  is a 500 DriverException from the query API, while the same filter with
+   *  an ISO string works. A range filter that 500s would take the whole widget
+   *  down, so the encoding is pinned by a test. */
+  function rangeStartISO(id, now) {
+    var r = rangeById(id);
+    if (!r || !r.days) return "";
+    var ms = (now ? now.getTime() : Date.now()) - r.days * 86400000;
+    return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  }
+  R.rangeStartISO = rangeStartISO;
+
+  function rangeLabel(id) {
+    var r = rangeById(id);
+    return r ? r.label : "All time";
+  }
+  R.rangeLabel = rangeLabel;
 
   function humanSeconds(n) {
     n = Number(n) || 0;
@@ -791,6 +1371,439 @@
                 g.totalDevices, g.totalSteps, g.complete, g.percent, g.failed,
                 g.runtime, g.running ? "yes" : "no", g.devices.join(" ")];
       }));
+  };
+
+
+  // ======================================================================
+  // THE FACET MODEL
+  // ======================================================================
+  /* What this report is actually about.
+   *
+   *  The widget shipped as a FIRMWARE UPGRADE report: it counted "devices
+   *  upgraded", and a device that finished every step it was given read as
+   *  upgraded whether or not an upgrade was any part of the run. That is a
+   *  guess about the content of the automation, and it is wrong as soon as a
+   *  run does pre-checks, config diffs, or an HA identity sweep -- which is
+   *  most of them.
+   *
+   *  The vocabulary this module now speaks is the one the DATA speaks:
+   *
+   *    run group  -- the batch someone dispatched         (ztpf_run_groups)
+   *    device     -- what it ran against                  (ztpfDevices)
+   *    step       -- one numbered thing in that run       (name, stepNumber)
+   *    action     -- the automation behind the step       (ztpfAutomationActions)
+   *    status     -- how the step ended                   (queueStatus)
+   *    exception  -- whether the step's OUTPUT was clean  (outputStatus)
+   *
+   *  "Action" is the axis that makes this generic. Whatever the automation
+   *  does -- upgrade, collect, diff, roll back, anything added next year --
+   *  it arrives as a named action on a step, and every roll-up below counts
+   *  it without knowing what it means.
+   *
+   *  `exception` deserves a note because two status-shaped fields on one
+   *  record is confusing: `queueStatus` says whether the step RAN (Complete /
+   *  Fail / Cancelled / Queued / Running), and `outputStatus` says whether
+   *  what it produced was clean ("OK" / "Exceptions Found"). A step can be
+   *  Complete and still have found exceptions -- a config diff that ran
+   *  perfectly and reported drift -- and collapsing the two loses exactly the
+   *  finding the run was dispatched to make.
+   */
+
+  // A facet value the record did not carry. Rendered as a chip like any other,
+  // because "which steps have no action attached" is a real question and an
+  // absent chip silently drops those rows out of every count.
+  var NO_VALUE = "(none)";
+  R.NO_VALUE = NO_VALUE;
+
+  function facetValue(v) {
+    var s = (v == null || v === "") ? "" : String(v);
+    return s || NO_VALUE;
+  }
+  R.facetValue = facetValue;
+
+  /** Normalise the step aggregate into FACTS: one row per distinct
+   *  (run, device, action, status, exception) with a step count and a time.
+   *
+   *  This is the whole filter substrate, and it is one query. A `groupby` on a
+   *  relation returns the related record's NAME as a scalar, which
+   *  `__selectFields` cannot do at any price -- projecting `ztpfDevices` drags
+   *  the manager's entire sourceData dump along with it, which is how the
+   *  unprojected step collection reached 14 MB and froze the tab. The same
+   *  fleet as facts is a few hundred small rows. */
+  function stepFacts(aggRows) {
+    return (aggRows || []).map(function (r) {
+      return {
+        group: facetValue(r && r.grp),
+        device: facetValue(r && r.device),
+        action: facetValue(r && r.action),
+        status: facetValue(r && r.status),
+        exception: facetValue(r && r.exception),
+        steps: Number(r && r.n) || 0,
+        seconds: Number(r && r.secs) || 0
+      };
+    }).filter(function (f) { return f.group !== NO_VALUE; });
+  }
+  R.stepFacts = stepFacts;
+
+  // The step-level axes, in the order the filter panel stacks them. Group name
+  // and tag are group-level and handled separately -- a run either carries the
+  // tag or it does not, there is no "some of its steps do".
+  var STEP_FACETS = ["device", "action", "status", "exception"];
+  R.STEP_FACETS = STEP_FACETS;
+
+  /** Hang each run's own facts off it, plus the distinct values it contains.
+   *  Precomputed because the filter runs on every keystroke and the template
+   *  must never build an array in an expression (see groupBar for what that
+   *  costs). */
+  function attachFacts(tree, facts) {
+    var byGroup = {};
+    (facts || []).forEach(function (f) {
+      (byGroup[f.group] = byGroup[f.group] || []).push(f);
+    });
+    return (tree || []).map(function (g) {
+      var mine = byGroup[g.name] || [];
+      var out = shallow({}, g);
+      out.facts = mine;
+      STEP_FACETS.forEach(function (axis) {
+        var seen = {};
+        mine.forEach(function (f) { seen[f[axis]] = true; });
+        out[axis + "s"] = Object.keys(seen).sort();
+      });
+      out.stepsSeen = mine.reduce(function (a, f) { return a + f.steps; }, 0);
+      // The run's OWN tags -- the wave it was dispatched as. Split out under
+      // the name the run row draws, and left as the only tag set here: the
+      // fact cube knows a run's devices by NAME and nothing else, so there is
+      // no honest way to attribute a device's own tags to a run from it. A
+      // dashed "device tag" chip sourced from a different query would be
+      // drawing one module's tags on another module's row.
+      out.ownTags = (g.tags && g.tags.length) ? g.tags : tagList(g);
+      out.deviceTags = [];
+      out.tags = out.ownTags;
+      return out;
+    });
+  }
+  R.attachFacts = attachFacts;
+
+  /** The chips to offer, counted in RUNS.
+   *
+   *  Counted in runs and not in steps on purpose: the chips sit above a list of
+   *  runs, so a chip reading 12 has to select 12 rows. A step count there would
+   *  read "Upgrade Firmware (96)" above a filter that yields four runs, which
+   *  is the same class of self-contradicting number the device/step success
+   *  rates used to disagree over.
+   *
+   *  Everything here is derived from the run groups IN THE CURRENT TIME SCALE
+   *  and nothing else. A chip that selects nothing is worse than an absent
+   *  chip, and a vocabulary read from the whole box would be full of them. */
+  function facetVocab(tree) {
+    var out = { group: {}, tag: {}, device: {}, action: {}, status: {}, exception: {} };
+    (tree || []).forEach(function (g) {
+      out.group[g.name] = (out.group[g.name] || 0) + 1;
+      (g.tags || []).forEach(function (t) { out.tag[t] = (out.tag[t] || 0) + 1; });
+      STEP_FACETS.forEach(function (axis) {
+        (g[axis + "s"] || []).forEach(function (v) {
+          out[axis][v] = (out[axis][v] || 0) + 1;
+        });
+      });
+    });
+    var vocab = {};
+    Object.keys(out).forEach(function (axis) {
+      vocab[axis] = Object.keys(out[axis]).map(function (name) {
+        return { name: name, count: out[axis][name] };
+      }).sort(axis === "group" ? byNameDesc : byCountThenName);
+    });
+    return vocab;
+  }
+  R.facetVocab = facetVocab;
+
+  // Run names carry their dispatch time (ztpf-<epoch>-<id>), so newest-first
+  // is what a reverse name sort gives, and it matches the list underneath.
+  function byNameDesc(a, b) { return b.name.localeCompare(a.name); }
+  function byCountThenName(a, b) {
+    return (b.count - a.count) ||
+           a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+  }
+
+  /** The truthy keys of a `{value: bool}` selection map. */
+  function chosen(map) {
+    var out = [];
+    Object.keys(map || {}).forEach(function (k) { if (map[k]) out.push(k); });
+    return out;
+  }
+  R.chosen = chosen;
+
+  function factHaystack(f) {
+    return (f.device + " " + f.action + " " + f.status + " " + f.exception).toLowerCase();
+  }
+
+  /** Narrow the run list.
+   *
+   *  OR within an axis, AND across axes. Ticking two devices asks for either
+   *  of them -- that is what a row of chips reads as -- while ticking a device
+   *  AND an action asks for that device doing that action, which is the only
+   *  reading under which the two chips together are more specific than one.
+   *
+   *  A run SURVIVES when at least one of its steps satisfies every active
+   *  step-level axis AT ONCE. Testing the axes independently against the run
+   *  would keep a run that merely contains the device somewhere and the action
+   *  somewhere else, and then the step list under it would be empty -- a row
+   *  that matches nothing you asked for.
+   *
+   *  The survivor is a COPY carrying `factsView`: the facts that actually
+   *  matched. Everything above the list -- the summary, the progress bar, the
+   *  counts -- is computed from that, which is what makes the numbers describe
+   *  what is on screen rather than what was fetched. */
+  function filterRunGroups(tree, sel, query) {
+    var q = (query || "").trim().toLowerCase();
+    var groups = chosen(sel && sel.group);
+    var tags = chosen(sel && sel.tag);
+    var axes = STEP_FACETS.filter(function (a) { return chosen(sel && sel[a]).length; });
+    var want = {};
+    axes.forEach(function (a) {
+      want[a] = {};
+      chosen(sel[a]).forEach(function (v) { want[a][v] = true; });
+    });
+    var out = [];
+    (tree || []).forEach(function (g) {
+      if (groups.length && groups.indexOf(g.name) === -1) return;
+      if (tags.length && !groupHasTag(g, tags)) return;
+      var nameHit = !!q && String(g.name || "").toLowerCase().indexOf(q) !== -1;
+      var kept = (g.facts || []).filter(function (f) {
+        for (var i = 0; i < axes.length; i++) {
+          if (!want[axes[i]][f[axes[i]]]) return false;
+        }
+        // A text hit on the run NAME keeps the whole run: you asked for the
+        // run, so you get the run, still narrowed by whatever chips are on.
+        if (!q || nameHit) return true;
+        return factHaystack(f).indexOf(q) !== -1;
+      });
+      if (kept.length) { out.push(withFacts(g, kept)); return; }
+      // A run with no steps yet -- dispatched moments ago, nothing reported --
+      // is still a true answer to a name or tag filter, and it must survive an
+      // EMPTY filter or the unfiltered list would silently drop it. It is not
+      // an answer to a step-level chip, which asks a question about steps this
+      // run does not have.
+      if (axes.length) return;
+      if (!q || nameHit) out.push(withFacts(g, []));
+    });
+    return out;
+  }
+  R.filterRunGroups = filterRunGroups;
+
+  function withFacts(g, facts) {
+    var c = shallow({}, g);
+    c.factsView = facts;
+    c.narrowed = facts.length !== (g.facts || []).length;
+    // Steps SHOWN, and their outcome mix -- the numbers on the run row.
+    var t = { total: 0, complete: 0, failed: 0, running: 0, pending: 0,
+              cancelled: 0, exceptions: 0, seconds: 0 };
+    var devs = {};
+    facts.forEach(function (f) {
+      t.total += f.steps;
+      t.seconds += f.seconds;
+      devs[f.device] = true;
+      if (f.status === "Complete") t.complete += f.steps;
+      else if (f.status === "Fail") t.failed += f.steps;
+      else if (f.status === "Running") t.running += f.steps;
+      else if (f.status === "Cancelled") t.cancelled += f.steps;
+      else t.pending += f.steps;
+      if (f.exception === "Exceptions Found") t.exceptions += f.steps;
+    });
+    c.steps = t;
+    c.deviceNames = Object.keys(devs).sort();
+    // THE PROGRESS BAR. Denominator is the run's OWN totalSteps while the view
+    // is unnarrowed -- that is the run's declared size, and it counts steps
+    // that have not produced a record yet, which a fact-derived total cannot.
+    // Once a filter narrows the view the declared total is the wrong
+    // denominator: it would draw 6 of 44 for a filter that selected 6 of 6.
+    var denom = c.narrowed ? t.total : Math.max(Number(g.totalSteps) || 0, t.total);
+    var done = c.narrowed ? t.complete
+                          : Math.max(Number(g.complete) || 0, t.complete);
+    c.progress = {
+      total: denom,
+      complete: Math.min(done, denom),
+      percent: denom ? Math.round(Math.min(done, denom) / denom * 100) : 0
+    };
+    c.bar = stepBar(t, denom);
+    c.verdict = runVerdict(c);
+    return c;
+  }
+  R.withFacts = withFacts;
+
+  /** The run row's bar, in STEPS. Segments are drawn against the declared
+   *  total, so the unfilled tail is the work that has not reported yet --
+   *  a bar normalised to what HAS reported always reads 100% and says
+   *  nothing. */
+  function stepBar(t, denom) {
+    var d = denom || t.total || 1;
+    return [
+      { key: "complete",  value: t.complete,  color: statusColor("Complete") },
+      { key: "failed",    value: t.failed,    color: statusColor("Fail") },
+      { key: "running",   value: t.running,   color: statusColor("Running") },
+      { key: "cancelled", value: t.cancelled, color: statusColor("Cancelled") },
+      { key: "pending",   value: t.pending,   color: statusColor("Queued") }
+    ].filter(function (s) { return s.value > 0; })
+     .map(function (s) { s.pct = s.value / d * 100; return s; });
+  }
+  R.stepBar = stepBar;
+
+  /** A run's state, from its steps. Failure outranks exceptions, exceptions
+   *  outrank progress, progress outranks done -- the precedence the rest of
+   *  the widget already uses, one level down. */
+  function runVerdict(g) {
+    var t = (g && g.steps) || {};
+    if (t.failed > 0) return "failed";
+    if (g && g.running) return "running";
+    if (t.running > 0 || t.pending > 0) return "running";
+    if (t.exceptions > 0) return "exception";
+    if (t.total > 0) return "healthy";
+    return "no-data";
+  }
+  R.runVerdict = runVerdict;
+
+  /** The summary band, recomputed from the runs ON SCREEN.
+   *
+   *  Every number here is a sum over `factsView`, which is the filtered slice,
+   *  so narrowing to one action changes the summary to be about that action.
+   *  A summary that keeps describing the fetch while the list describes the
+   *  filter is the defect this widget already shipped once, at the device
+   *  level: a "0 failed" tile directly above a chip that had filtered the list
+   *  down to a run with two failures. */
+  function runSummary(view) {
+    var rows = view || [];
+    var devs = {}, acts = {};
+    var t = { total: 0, complete: 0, failed: 0, running: 0, pending: 0,
+              cancelled: 0, exceptions: 0, seconds: 0 };
+    var declared = 0, declaredDone = 0, timed = 0, timedSecs = 0;
+    rows.forEach(function (g) {
+      var s = g.steps || {};
+      ["total", "complete", "failed", "running", "pending", "cancelled",
+       "exceptions", "seconds"].forEach(function (k) { t[k] += s[k] || 0; });
+      (g.deviceNames || []).forEach(function (d) { devs[d] = true; });
+      (g.factsView || []).forEach(function (f) { acts[f.action] = true; });
+      declared += (g.progress && g.progress.total) || 0;
+      declaredDone += (g.progress && g.progress.complete) || 0;
+      if (g.seconds > 0) { timed += 1; timedSecs += g.seconds; }
+    });
+    var avg = timed ? Math.round(timedSecs / timed) : 0;
+    return {
+      runs: rows.length,
+      runsFailed: rows.filter(function (g) { return g.verdict === "failed"; }).length,
+      runsRunning: rows.filter(function (g) { return g.verdict === "running"; }).length,
+      devices: Object.keys(devs).length,
+      actions: Object.keys(acts).length,
+      steps: t.total,
+      complete: t.complete,
+      failed: t.failed,
+      running: t.running,
+      pending: t.pending,
+      cancelled: t.cancelled,
+      exceptions: t.exceptions,
+      percent: declared ? Math.round(declaredDone / declared * 100) : 0,
+      avgSeconds: avg,
+      avgRuntime: humanSeconds(avg)
+    };
+  }
+  R.runSummary = runSummary;
+
+  /** One sentence over the runs on screen. Deliberately says nothing about
+   *  what the automation was FOR -- it counts steps, failures and exceptions,
+   *  all of which mean the same thing whatever the action happens to do. */
+  function runVerdictLine(view, s) {
+    var rows = view || [];
+    if (!rows.length) return { level: "none", text: "No runs match.", detail: "" };
+    if (s.failed) {
+      var worst = rows.filter(function (g) { return g.verdict === "failed"; })[0];
+      return {
+        level: "failed",
+        text: s.failed + " step" + (s.failed === 1 ? "" : "s") + " failed",
+        detail: "across " + s.runsFailed + " of " + rows.length + " run" +
+                (rows.length === 1 ? "" : "s") +
+                (worst ? ", newest " + worst.name : "")
+      };
+    }
+    if (s.running || s.pending) {
+      return {
+        level: "running",
+        text: (s.running + s.pending) + " step" +
+              ((s.running + s.pending) === 1 ? "" : "s") + " still in flight",
+        detail: s.complete + " complete of " + s.steps + " reported, across " +
+                rows.length + " run" + (rows.length === 1 ? "" : "s") + ". No failures."
+      };
+    }
+    if (s.exceptions) {
+      return {
+        level: "exception",
+        text: s.exceptions + " step" + (s.exceptions === 1 ? "" : "s") +
+              " reported exceptions",
+        detail: "Every step ran to completion; these found something worth reading."
+      };
+    }
+    return {
+      level: "healthy",
+      text: "All " + rows.length + " run" + (rows.length === 1 ? "" : "s") + " complete",
+      detail: s.steps + " step" + (s.steps === 1 ? "" : "s") + " across " +
+              s.devices + " device" + (s.devices === 1 ? "" : "s") +
+              " and " + s.actions + " action" + (s.actions === 1 ? "" : "s") +
+              ", no failures or exceptions."
+    };
+  }
+  R.runVerdictLine = runVerdictLine;
+
+  /** The step list under an expanded run, from the per-run aggregate.
+   *  Ordered by device then step number, which is how the run was executed. */
+  function groupStepRows(aggRows) {
+    return (aggRows || []).map(function (r) {
+      var status = facetValue(r && r.status);
+      var exception = facetValue(r && r.exception);
+      return {
+        key: facetValue(r && r.device) + "#" + (Number(r && r.stepNumber) || 0) +
+             "#" + facetValue(r && r.step),
+        device: facetValue(r && r.device),
+        stepNumber: Number(r && r.stepNumber) || 0,
+        name: facetValue(r && r.step),
+        action: facetValue(r && r.action),
+        status: status,
+        color: statusColor(status),
+        exception: exception,
+        bad: status === "Fail",
+        flagged: exception === "Exceptions Found",
+        seconds: Number(r && r.secs) || 0
+      };
+    }).sort(function (a, b) {
+      return a.device.localeCompare(b.device) || (a.stepNumber - b.stepNumber);
+    });
+  }
+  R.groupStepRows = groupStepRows;
+
+  /** Apply the active step-level chips to one run's step list, so the rows
+   *  under a run are the rows the filter selected -- not the whole run with
+   *  the interesting ones buried in it. */
+  function filterStepRows(rows, sel, query) {
+    var q = (query || "").trim().toLowerCase();
+    var axes = STEP_FACETS.filter(function (a) { return chosen(sel && sel[a]).length; });
+    if (!axes.length && !q) return rows || [];
+    return (rows || []).filter(function (r) {
+      for (var i = 0; i < axes.length; i++) {
+        if (chosen(sel[axes[i]]).indexOf(r[axes[i]]) === -1) return false;
+      }
+      if (!q) return true;
+      return (r.device + " " + r.name + " " + r.action + " " + r.status + " " +
+              r.exception).toLowerCase().indexOf(q) !== -1;
+    });
+  }
+  R.filterStepRows = filterStepRows;
+
+  R.csvRunSteps = function (view) {
+    var rows = [];
+    (view || []).forEach(function (g) {
+      (g.stepRows || []).forEach(function (s) {
+        rows.push([g.name, s.device, s.stepNumber, s.name, s.action, s.status,
+                   s.exception, s.seconds]);
+      });
+    });
+    return toCsv(["Run group", "Device", "Step", "Step name", "Automation action",
+                  "Status", "Exception status", "Seconds"], rows);
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = R;
