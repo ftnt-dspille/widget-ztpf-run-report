@@ -636,11 +636,16 @@ describe("phaseRows", () => {
     expect(rows[2].bad).toBe(false);
   });
 
-  it("tests for 'Fail', the value the picklist actually ships", () => {
+  it("catches every shipped spelling of failure, not just one", () => {
     // "Failed" is the spelling that once convinced a sibling widget no run had
-    // ever broken.
-    expect(R.phaseRows([{ queueStatus: { itemValue: "Failed" } }])[0].bad).toBe(false);
+    // ever broken, and "Canceled"/"Cancelled" differ across ZTPF boxes. Both
+    // now normalize, so neither can go uncounted -- this used to assert that
+    // "Failed" was MISSED, which was the bug, not the contract.
+    expect(R.phaseRows([{ queueStatus: { itemValue: "Failed" } }])[0].bad).toBe(true);
     expect(R.phaseRows([{ queueStatus: { itemValue: "Fail" } }])[0].bad).toBe(true);
+    // and the outcome field still outranks the queue state
+    expect(R.phaseRows([{ status: { itemValue: "Complete" },
+                          queueStatus: { itemValue: "Fail" } }])[0].bad).toBe(false);
   });
 
   it("derives a duration when stepTimeSeconds is null, as it usually is", () => {
@@ -1144,5 +1149,70 @@ describe("the facet model", () => {
     ]);
     expect(R.filterStepRows(rows, sel({ status: { Fail: true } }))).toHaveLength(1);
     expect(R.filterStepRows(rows, sel({}))).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// STATUS FIELD + SPELLING
+// A live box showed 683 steps at queueStatus=Running while 1179 had actually
+// completed, and spelled the cancel value "Canceled". Both are pinned here.
+// ---------------------------------------------------------------------------
+describe("step status resolution", () => {
+  test("the OUTCOME field wins over the queue state", () => {
+    // The exact record shape behind a run that rendered IN PROGRESS at 5/5.
+    expect(R.resolveStatus("Complete", "Running")).toBe("Complete");
+    expect(R.resolveStatus({ itemValue: "Complete" }, { itemValue: "Running" }))
+      .toBe("Complete");
+  });
+
+  test("the queue state still answers when there is no outcome yet", () => {
+    expect(R.resolveStatus(null, "Running")).toBe("Running");
+    expect(R.resolveStatus("", { itemValue: "Queued" })).toBe("Queued");
+  });
+
+  test("both cancel spellings land on one canonical value", () => {
+    // "Canceled" is what the ZTPF box writes; "Cancelled" is what the widget
+    // used to test for. A single letter held finished runs at IN PROGRESS.
+    expect(R.normalizeStatus("Canceled")).toBe("Cancelled");
+    expect(R.normalizeStatus("Cancelled")).toBe("Cancelled");
+    expect(R.normalizeStatus("failed")).toBe("Fail");
+    expect(R.normalizeStatus("In Progress")).toBe("Running");
+  });
+
+  test("an unmapped value is reported, not silently bucketed", () => {
+    R.resetUnmappedStatuses();
+    expect(R.normalizeStatus("Superseded")).toBe("Superseded");
+    expect(R.unmappedStatuses()).toContain("Superseded");
+    R.resetUnmappedStatuses();
+  });
+
+  test("stepStatus prefers status over queueStatus on a record", () => {
+    expect(R.stepStatus({ status: { itemValue: "Complete" },
+                          queueStatus: { itemValue: "Running" } })).toBe("Complete");
+  });
+
+  test("a finished run with a stale queue state is not IN PROGRESS", () => {
+    // Five steps, all Complete as an outcome -- the run in the screenshot.
+    const facts = [1, 2, 3, 4, 5].map((n) => ({
+      device: "fgt-pair-4-primary", status: "Complete",
+      exception: "OK", steps: 1, seconds: 10, stepNumber: n
+    }));
+    const g = { name: "ztpf-1789496722", totalSteps: 5, complete: 5,
+                running: false, facts };
+    const c = R.withFacts(g, facts);
+    expect(c.steps.running).toBe(0);
+    expect(c.steps.complete).toBe(5);
+    expect(c.verdict).toBe("healthy");
+  });
+
+  test("an unknown status does not masquerade as progress", () => {
+    const facts = [{ device: "d1", status: "Superseded", exception: "OK",
+                     steps: 3, seconds: 1, stepNumber: 1 }];
+    const c = R.withFacts({ name: "g", totalSteps: 3, complete: 0,
+                            running: false, facts }, facts);
+    expect(c.steps.unknown).toBe(3);
+    expect(c.steps.pending).toBe(0);
+    expect(c.verdict).not.toBe("running");
+    expect(c.steps.unknownValues.Superseded).toBe(3);
   });
 });

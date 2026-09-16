@@ -8,14 +8,14 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("editZtpRunReport1017DevCtrl", editZtpRunReport1017DevCtrl);
+    .controller("editZtpRunReport1018DevCtrl", editZtpRunReport1018DevCtrl);
 
   // `config` is the SAVED config, injected -- not handed over on $scope. Without
   // it the editor shows stale defaults every time it reopens and closes the
   // modal with a fresh object, silently discarding the user's saved choices.
-  editZtpRunReport1017DevCtrl.$inject = ["$scope", "$uibModalInstance", "config"];
+  editZtpRunReport1018DevCtrl.$inject = ["$scope", "$uibModalInstance", "config"];
 
-  function editZtpRunReport1017DevCtrl($scope, $uibModalInstance, config) {
+  function editZtpRunReport1018DevCtrl($scope, $uibModalInstance, config) {
     var defaults = {
       title: "ZTP Run Report",
       scope: "latest",

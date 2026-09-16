@@ -41,6 +41,58 @@
   var TERMINAL = { "Complete": 1, "Fail": 1, "Cancelled": 1 };
   var UNKNOWN_COLOR = "#9aa0a6";
 
+  /** ---- ONE canonical spelling, and a loud bucket for everything else -----
+   *
+   *  A step carries THREE picklists that disagree on purpose:
+   *    status       the step's OUTCOME          -- Complete / Fail / Canceled
+   *    queueStatus  the worker-queue state      -- often left at Running
+   *    outputStatus whether the output was clean -- OK / Exceptions Found
+   *
+   *  `status` is the outcome and therefore the source of truth. queueStatus is
+   *  kept only as a fallback for a record that has no outcome yet. Reading
+   *  queueStatus as though it were the outcome is what badged finished runs
+   *  IN PROGRESS: one lab box had 683 steps parked at queueStatus=Running
+   *  against 1179 that had actually completed.
+   *
+   *  SYNONYMS exist because the vocabulary is not stable across boxes --
+   *  "Canceled" on one, "Cancelled" on another. An unmapped spelling used to
+   *  fall through to pending, and pending reads as still-running, so a single
+   *  letter could hold a finished fleet at IN PROGRESS. Everything now lands
+   *  on a canonical value or in UNMAPPED, which the UI can surface -- silence
+   *  is what made the last two of these cost a day each. */
+  var SYNONYM = {
+    "canceled": "Cancelled", "cancelled": "Cancelled",
+    "complete": "Complete",  "completed": "Complete",
+    "fail": "Fail",          "failed": "Fail",       "failure": "Fail",
+    "running": "Running",    "in progress": "Running", "inprogress": "Running",
+    "queued": "Queued",      "pending": "Queued",
+    "ready": "Ready",        "new": "New",
+    "preparing": "Preparing", "input needed": "Input Needed"
+  };
+  // Every value seen that no synonym covers, so a new picklist entry surfaces
+  // instead of quietly counting as pending.
+  var UNMAPPED = {};
+  function normalizeStatus(v) {
+    var raw = pick(v);
+    if (raw === null || raw === undefined || raw === "") return "";
+    var key = String(raw).trim().toLowerCase();
+    var hit = SYNONYM[key];
+    if (hit) return hit;
+    UNMAPPED[String(raw).trim()] = (UNMAPPED[String(raw).trim()] || 0) + 1;
+    return String(raw).trim();
+  }
+  R.normalizeStatus = normalizeStatus;
+  R.unmappedStatuses = function () { return Object.keys(UNMAPPED).sort(); };
+  R.resetUnmappedStatuses = function () { UNMAPPED = {}; };
+  /** The outcome of a step, preferring the OUTCOME field over the queue state.
+   *  Callers pass either a record or an aggregate row. */
+  function resolveStatus(outcome, queue) {
+    var a = normalizeStatus(outcome);
+    if (a) return a;
+    return normalizeStatus(queue);
+  }
+  R.resolveStatus = resolveStatus;
+
   /** Unwrap a picklist ({itemValue,color}) or pass a bare string through. */
   function pick(p) {
     if (p == null) return "";
@@ -105,7 +157,9 @@
   function stepDevice(step) { return relName(step && step.ztpfDevices); }
   R.stepDevice = stepDevice;
 
-  function stepStatus(step) { return pick(step && step.queueStatus); }
+  function stepStatus(step) {
+    return resolveStatus(step && step.status, step && step.queueStatus);
+  }
   R.stepStatus = stepStatus;
 
   /** Seconds a step took. stepTimeSeconds is frequently null on real records,
@@ -266,7 +320,7 @@
       if (g) row.groups[g] = true;
       if (scope === "latest" && newest[dn] && g !== newest[dn].g) return;
 
-      var st = r.status || "Unknown";
+      var st = resolveStatus(r.status, r.queueStatus) || "Unknown";
       var n = Number(r.total) || 0;
       row.counts[st] = (row.counts[st] || 0) + n;
       row.total += n;
@@ -549,7 +603,7 @@
       var g = r && r.grp, dn = r && r.device;
       if (!g || !dn) return;
       var row = rowFor(byGroup[g] || (byGroup[g] = {}), g, dn);
-      var st = r.status || "Unknown";
+      var st = resolveStatus(r.status, r.queueStatus) || "Unknown";
       var n = Number(r.total) || 0;
       row.counts[st] = (row.counts[st] || 0) + n;
       row.total += n;
@@ -1436,7 +1490,7 @@
         group: facetValue(r && r.grp),
         device: facetValue(r && r.device),
         action: facetValue(r && r.action),
-        status: facetValue(r && r.status),
+        status: facetValue(resolveStatus(r && r.status, r && r.queueStatus)),
         exception: facetValue(r && r.exception),
         steps: Number(r && r.n) || 0,
         seconds: Number(r && r.secs) || 0
@@ -1596,17 +1650,27 @@
     c.narrowed = facts.length !== (g.facts || []).length;
     // Steps SHOWN, and their outcome mix -- the numbers on the run row.
     var t = { total: 0, complete: 0, failed: 0, running: 0, pending: 0,
-              cancelled: 0, exceptions: 0, seconds: 0 };
+              cancelled: 0, exceptions: 0, seconds: 0, unknown: 0, unknownValues: {} };
     var devs = {};
     facts.forEach(function (f) {
       t.total += f.steps;
       t.seconds += f.seconds;
       devs[f.device] = true;
+      // f.status is already canonical -- every producer runs it through
+      // resolveStatus -- so PENDING here means genuinely queued, and the
+      // final branch means a value no synonym covers. Those get their own
+      // bucket rather than joining pending: pending reads as still-running,
+      // which is exactly how one unmapped spelling ("Canceled") held finished
+      // runs at IN PROGRESS.
       if (f.status === "Complete") t.complete += f.steps;
       else if (f.status === "Fail") t.failed += f.steps;
       else if (f.status === "Running") t.running += f.steps;
       else if (f.status === "Cancelled") t.cancelled += f.steps;
-      else t.pending += f.steps;
+      else if (PENDING[f.status]) t.pending += f.steps;
+      else {
+        t.unknown += f.steps;
+        if (f.status) t.unknownValues[f.status] = (t.unknownValues[f.status] || 0) + f.steps;
+      }
       if (f.exception === "Exceptions Found") t.exceptions += f.steps;
     });
     c.steps = t;
@@ -1656,6 +1720,9 @@
     if (g && g.running) return "running";
     if (t.running > 0 || t.pending > 0) return "running";
     if (t.exceptions > 0) return "exception";
+    // Steps whose status no synonym covers are NOT progress. Counting them as
+    // running is the bug this whole normalizer exists to stop, so they fall
+    // through to the completed reading and surface via t.unknownValues.
     if (t.total > 0) return "healthy";
     return "no-data";
   }
@@ -1754,7 +1821,7 @@
    *  Ordered by device then step number, which is how the run was executed. */
   function groupStepRows(aggRows) {
     return (aggRows || []).map(function (r) {
-      var status = facetValue(r && r.status);
+      var status = facetValue(resolveStatus(r && r.status, r && r.queueStatus));
       var exception = facetValue(r && r.exception);
       return {
         key: facetValue(r && r.device) + "#" + (Number(r && r.stepNumber) || 0) +

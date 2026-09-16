@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1017DevCtrl";
+const CTRL_NAME = "ztpRunReport1018DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -224,6 +224,9 @@ describe("ztpRunReport view controller", () => {
     expect(agg).toBeDefined();
     const ops = agg.aggregates.map((a) => a.operator + ":" + a.field);
     expect(ops).toContain("groupby:ztpfDevices.name");
+    // BOTH status columns are fetched: status is the outcome and wins, while
+    // queueStatus stays as the fallback for a step with no outcome yet.
+    expect(ops).toContain("groupby:status.itemValue");
     expect(ops).toContain("groupby:queueStatus.itemValue");
     expect(ops).toContain("countdistinct:*");
     // Every aggregate must carry an alias -- the platform reads it directly.
@@ -232,12 +235,15 @@ describe("ztpRunReport view controller", () => {
     // The only records pulled from the step module are the failures.
     const failFetch = bodies.find(
       (b) => !b.aggregates && b.filters && b.filters.length &&
-             b.filters[0].field === "queueStatus.itemValue");
+             b.filters[0].field === "status.itemValue");
     expect(failFetch).toBeDefined();
     expect(failFetch.filters[0].value).toBe("Fail");
     // `eq` does NOT lowercase its value (unlike `in`/`like`), so the picklist
     // casing has to be exact.
     expect(failFetch.filters[0].operator).toBe("eq");
+    // A failure is an OUTCOME. Filtering the QUEUE state here returned 5 rows
+    // on a box that had 16 real failures, so eleven never reached the UI.
+    expect(failFetch.filters[0].field).not.toBe("queueStatus.itemValue");
   });
 
   test("says so out loud when the box has more records than it returned", () => {

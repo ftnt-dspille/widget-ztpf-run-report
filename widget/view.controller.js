@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1017DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1018DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1017DevCtrl", ztpRunReport1017DevCtrl);
+    .controller("ztpRunReport1018DevCtrl", ztpRunReport1018DevCtrl);
 
-  ztpRunReport1017DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
+  ztpRunReport1018DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
 
-  function ztpRunReport1017DevCtrl($scope, config, $http, $window, $timeout, $q) {
+  function ztpRunReport1018DevCtrl($scope, config, $http, $window, $timeout, $q) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -310,7 +310,12 @@
       { operator: "groupby", field: "ztpfRunGroups.name", alias: "grp" },
       { operator: "groupby", field: "ztpfDevices.name", alias: "device" },
       { operator: "groupby", field: "ztpfAutomationActions.name", alias: "action" },
-      { operator: "groupby", field: "queueStatus.itemValue", alias: "status" },
+      // status is the OUTCOME; queueStatus is the worker-queue state, which is
+      // routinely left at Running on a finished step. Both are fetched so the
+      // outcome can be preferred and the queue state can still answer for a
+      // record that has not produced an outcome yet -- see R.resolveStatus.
+      { operator: "groupby", field: "status.itemValue", alias: "status" },
+      { operator: "groupby", field: "queueStatus.itemValue", alias: "queueStatus" },
       { operator: "groupby", field: "outputStatus.itemValue", alias: "exception" },
       { operator: "sum", field: "stepTimeSeconds", alias: "secs" },
       { operator: "countdistinct", field: "*", alias: "n" }
@@ -328,7 +333,8 @@
       { operator: "groupby", field: "stepNumber", alias: "stepNumber" },
       { operator: "groupby", field: "name", alias: "step" },
       { operator: "groupby", field: "ztpfAutomationActions.name", alias: "action" },
-      { operator: "groupby", field: "queueStatus.itemValue", alias: "status" },
+      { operator: "groupby", field: "status.itemValue", alias: "status" },
+      { operator: "groupby", field: "queueStatus.itemValue", alias: "queueStatus" },
       { operator: "groupby", field: "outputStatus.itemValue", alias: "exception" },
       { operator: "sum", field: "stepTimeSeconds", alias: "secs" }
     ];
@@ -336,7 +342,8 @@
     var STEP_AGGREGATES = [
       { operator: "groupby", field: "ztpfDevices.name", alias: "device" },
       { operator: "groupby", field: "ztpfRunGroups.name", alias: "grp" },
-      { operator: "groupby", field: "queueStatus.itemValue", alias: "status" },
+      { operator: "groupby", field: "status.itemValue", alias: "status" },
+      { operator: "groupby", field: "queueStatus.itemValue", alias: "queueStatus" },
       { operator: "sum", field: "stepTimeSeconds", alias: "secs" },
       { operator: "max", field: "createDate", alias: "newest" },
       { operator: "countdistinct", field: "*", alias: "total" }
@@ -367,7 +374,7 @@
     // of the payload), the same list is 9.7 KB -- 157x smaller.
     //
     // `ztpfGroup` stays: it is a bare string, and some steps carry only that.
-    var PHASE_FIELDS = ["stepNumber", "name", "triggerKey", "queueStatus",
+    var PHASE_FIELDS = ["stepNumber", "name", "triggerKey", "status", "queueStatus",
       "outputStatusMessage", "stepStartTimestamp", "stepStopTimestamp",
       "stepTimeSeconds", "createDate", "uuid", "ztpfGroup"];
 
@@ -489,7 +496,10 @@
         var url = "/api/query/" + STEP_MODULE + "?$limit=" + encodeURIComponent(limit);
         var body = {
           logic: "AND",
-          filters: [{ field: "queueStatus.itemValue", operator: "eq", value: "Fail" }],
+          // A failure is an OUTCOME. Filtering the queue state here undercounted
+          // the failure list: one lab box had 5 steps at queueStatus=Fail and
+          // 16 at status=Fail, so eleven real failures never reached the UI.
+          filters: [{ field: "status.itemValue", operator: "eq", value: "Fail" }],
           __selectFields: FAIL_FIELDS, sort: []
         };
         return $http.post(url, body).then(function (resp) {
@@ -576,7 +586,7 @@
       var scoped = [];
       devRows.forEach(function (r) {
         for (var k in r.counts) {
-          for (var i = 0; i < r.counts[k]; i++) scoped.push({ queueStatus: k });
+          for (var i = 0; i < r.counts[k]; i++) scoped.push({ status: k });
         }
       });
       $scope.kpi = R.kpis(devRows, groupRows, scoped);
@@ -743,6 +753,13 @@
      *  state that facetShown() already refuses to create within an axis. The
      *  count, and the Clear filters button beside it, are how a filtered list
      *  still explains itself while the panel is shut. */
+    /** The unmapped status values behind a run's "N unknown" badge, so the
+     *  tooltip can name them. A value here means the box speaks a spelling the
+     *  synonym table does not, which is a one-line fix once it is visible. */
+    $scope.unknownList = function (g) {
+      var m = (g && g.steps && g.steps.unknownValues) || {};
+      return Object.keys(m).sort().join(", ") || "none";
+    };
     $scope.facetsShown = false;
     $scope.toggleFacets = function () { $scope.facetsShown = !$scope.facetsShown; };
     $scope.facetTotal = function () {

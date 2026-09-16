@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.17/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.18/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -756,6 +756,13 @@
             <span class="dim">&middot; {{ g.progress.percent }}%</span>
             <b class="num-fail" data-ng-if="g.steps.failed">&middot; {{ g.steps.failed }} failed</b>
             <b class="num-warn" data-ng-if="g.steps.exceptions">&middot; {{ g.steps.exceptions }} exc</b>
+            <!-- A status no synonym covers. Shown rather than swallowed: the
+                 whole reason this row once read IN PROGRESS at 5/5 was a
+                 status value silently landing in a bucket that means "still
+                 going". Naming the value is what makes it fixable. -->
+            <b class="num-warn" data-ng-if="g.steps.unknown"
+               title="Unrecognized step status: {{ unknownList(g) }}. Counted as finished, not as progress."
+               data-testid="rr-run-unknown">&middot; {{ g.steps.unknown }} unknown</b>
             <span class="dim">&middot; {{ g.deviceNames.length || g.totalDevices }} devices</span>
             <span class="dim" data-ng-if="g.runtime">&middot; {{ g.runtime }}</span>
           </span>
