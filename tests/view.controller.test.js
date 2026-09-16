@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1018DevCtrl";
+const CTRL_NAME = "ztpRunReport1019DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -39,10 +39,15 @@ const STEPS = [
     outputStatusMessage: "No Output Status Template",
     ztpfDevices: { name: "FG2" }, ztpfRunGroups: { name: "rg-2" } }
 ];
+// `status` is the run group's OWN outcome picklist, and it is what the row's
+// verdict now says. Fail here, because one of the two steps below failed --
+// the fixture has to be internally consistent or every assertion about the
+// two agreeing proves nothing.
 const GROUPS = [
   { name: "rg-2", uuid: "g2", totalDevices: 2, totalSteps: 2, totalStepsComplete: 1,
     totalStepsCompletePercent: 50, totalRunningTimeSeconds: 60,
-    totalRunningTime: "1m", ztpfRunning: false, createDate: 900 }
+    totalRunningTime: "1m", status: qs("Fail"), ztpfRunning: false,
+    createDate: 900, modifyDate: 960 }
 ];
 
 function hydra(members, total) {
@@ -72,18 +77,31 @@ const FAILS = STEPS.filter((s) => s.queueStatus.itemValue === "Fail");
 // is whether the step ran. A step can be Complete with exceptions found.
 const FACTS = [
   { grp: "rg-2", device: "FG1", action: "Get Port Details", status: "Complete",
-    exception: "OK", secs: 10, n: 1 },
+    exception: "OK", done: true, secs: 10, n: 1 },
   { grp: "rg-2", device: "FG2", action: "Upgrade Firmware", status: "Fail",
-    exception: "Exceptions Found", secs: 0, n: 1 }
+    exception: "Exceptions Found", done: true, secs: 0, n: 1 }
 ];
 // The per-run step aggregate, fetched when a run is expanded: the same cube
 // with the step's own name and number added, scoped to one run group.
+// Grouped by uuid, so each row IS one step. `startedAt`/`finishedAt` are the
+// formatted UTC strings a `max` over a timestamp column actually returns --
+// not the epoch the record carries. `queueStatus` is Running on both, which is
+// the live shape: the queue row is not reset when a step finishes.
 const GROUP_STEPS = [
-  { device: "FG1", stepNumber: 1, step: "Provision", action: "Get Port Details",
-    status: "Complete", exception: "OK", secs: 10 },
-  { device: "FG2", stepNumber: 2, step: "Get Port Details", action: "Upgrade Firmware",
-    status: "Fail", exception: "Exceptions Found", secs: 0 }
+  { uuid: "s1", device: "FG1", stepNumber: 1, step: "Provision", action: "Get Port Details",
+    status: "Complete", queueStatus: "Running", exception: "OK", done: true,
+    message: "No exceptions found.",
+    startedAt: "2026-08-17 18:05:49", finishedAt: "2026-08-17 18:05:59", secs: 10 },
+  { uuid: "s2", device: "FG2", stepNumber: 2, step: "Get Port Details", action: "Upgrade Firmware",
+    status: "Fail", queueStatus: "Running", exception: "Exceptions Found", done: true,
+    message: "Port list came back empty.",
+    startedAt: "2026-08-17 18:06:10", finishedAt: "2026-08-17 18:06:10", secs: 0 }
 ];
+// One step's rendered report, fetched on expand and never with the list.
+const STEP_DOCS = {
+  s1: "# Provision\n\nAll good.",
+  s2: ""
+};
 const aliases = (b) => (b.aggregates || []).map((a) => a.alias);
 
 // The widget parks its last render on `window` so a dashboard REMOUNT can
@@ -137,6 +155,14 @@ function boot(config, opts) {
         }
         if (a.indexOf("exception") !== -1) return hydra(opts.facts || FACTS);
         return hydra(opts.agg || AGG);
+      }
+      // ONE STEP'S REPORT. A record read filtered by uuid -- outputMarkdown is
+      // a whole document per step and never rides along with the list.
+      const byUuid = (b.filters || []).filter((f) => f.field === "uuid")[0];
+      if (byUuid) {
+        if (opts.stepDocStatus && opts.stepDocStatus !== 200) return hydra([]);
+        const docs = opts.stepDocs || STEP_DOCS;
+        return hydra([{ uuid: byUuid.value, outputMarkdown: docs[byUuid.value] || "" }]);
       }
       const byDevice = (b.filters || []).filter((f) => f.field === "ztpfDevices.name")[0];
       if (byDevice) {
@@ -428,16 +454,34 @@ describe("layouts", () => {
     expect(boot({}).$scope.layout).toBe("groups");
   });
 
-  test("config.layout pins answer as the opening view", () => {
-    expect(boot({ layout: "answer" }).$scope.layout).toBe("answer");
+  // The Answer and Console layouts are gone. A dashboard still pinned to one
+  // of them must open on something real rather than render an empty body --
+  // a tile that came back blank after an upgrade reads as data loss.
+  test("a dashboard pinned to the retired answer layout falls back to runs", () => {
+    const { $scope } = boot({ layout: "answer" });
+    expect($scope.layout).toBe("groups");
+    expect($scope.isLayout("groups")).toBe(true);
   });
 
   test("config.layout pins grid as the opening view", () => {
     expect(boot({ layout: "grid" }).$scope.layout).toBe("grid");
   });
 
-  test("config.layout pins console as the opening view", () => {
-    expect(boot({ layout: "console" }).$scope.layout).toBe("console");
+  test("a dashboard pinned to the retired console layout falls back to runs", () => {
+    const { $scope } = boot({ layout: "console" });
+    expect($scope.layout).toBe("groups");
+  });
+
+  test("only the two surviving views are offered", () => {
+    const { $scope } = boot({});
+    expect($scope.LAYOUTS.map((l) => l.id)).toEqual(["groups", "grid"]);
+    expect($scope.LAYOUTS.map((l) => l.label)).toEqual(["RunGroups", "Device Grid"]);
+  });
+
+  test("setLayout refuses a layout that no longer exists", () => {
+    const { $scope } = boot({});
+    $scope.setLayout("console");
+    expect($scope.layout).toBe("groups");
   });
 
   test("an unknown configured layout falls back rather than rendering nothing", () => {
@@ -892,44 +936,27 @@ describe("seamless background refresh", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Prefetch: warm the phase lists someone is most likely to open, failures
-// first, so the first drill-down is instant.
+// The per-device PHASE prefetch is retired, and this is the pin for that.
+//
+// It warmed a per-device phase list, which only the flat layouts ever had.
+// The run view expands a run straight to its steps in one aggregate, and the
+// device view reuses those same rows -- so there is nothing left for a phase
+// fetch to warm. Leaving it running would have been a handful of queries per
+// load, on every load, for a list nothing can click.
 // ---------------------------------------------------------------------------
-// The prefetch warms the per-DEVICE phase list, which is a thing only the
-// flat layouts have: the Runs view expands a run straight to its steps, in one
-// aggregate, with no device level to warm. So these boot into `console`, which
-// is where the feature still lives -- booting them into the default layout
-// would only test that a deliberately skipped prefetch does not happen.
 describe("phase prefetch", () => {
-  test("warms the phase cache for the open run without being clicked", () => {
-    const { $scope } = boot({ layout: "console" });
-    const g = $scope.tree[0];
-    const failed = g.deviceRows.filter((r) => r.verdict === "failed")[0];
-    // No toggle, no click -- already there.
-    expect($scope.phaseStatus(g, failed)).toBe("ok");
-    expect($scope.phasesFor(g, failed).length).toBeGreaterThan(0);
-  });
-
-  test("opening a prefetched device costs no request and shows no spinner", () => {
-    const urls = [];
-    const { $scope } = boot({ layout: "console" }, { urls });
-    const n = urls.length;
-    const g = $scope.tree[0];
-    const d = g.deviceRows[0];
-    $scope.toggleDevice(g, d);
-    expect(urls).toHaveLength(n);
-    expect($scope.phaseStatus(g, d)).toBe("ok");
-  });
-
-  test("failed devices are prefetched FIRST, inside the budget", () => {
+  test("no phase query is issued on load, whatever the budget says", () => {
     const bodies = [];
-    boot({ prefetchDevices: 1, layout: "console" }, { bodies });
-    const phaseReqs = bodies.filter((b) => (b.filters || [])
-      .some((f) => f.field === "ztpfDevices.name"));
-    expect(phaseReqs).toHaveLength(1);
-    // FG2 is the failing device; FG1 is clean. The one budgeted fetch is the
-    // one someone is actually going to open.
-    expect(phaseReqs[0].filters[0].value).toEqual(["FG2"]);
+    boot({ prefetchDevices: 9 }, { bodies });
+    expect(bodies.filter((b) => (b.filters || [])
+      .some((f) => f.field === "ztpfDevices.name"))).toHaveLength(0);
+  });
+
+  test("the device view warms nothing per device either", () => {
+    const bodies = [];
+    boot({ prefetchDevices: 9, layout: "grid" }, { bodies });
+    expect(bodies.filter((b) => (b.filters || [])
+      .some((f) => f.field === "ztpfDevices.name"))).toHaveLength(0);
   });
 
   test("prefetchDevices 0 turns it off entirely", () => {
@@ -941,14 +968,14 @@ describe("phase prefetch", () => {
 
   test("only devices in an OPEN run are prefetched", () => {
     const bodies = [];
-    boot({ autoExpandGroups: 0, prefetchDevices: 9, layout: "console" }, { bodies });
+    boot({ autoExpandGroups: 0, prefetchDevices: 9 }, { bodies });
     // Nothing is expanded, so nothing is about to be clicked.
     expect(bodies.filter((b) => (b.filters || [])
       .some((f) => f.field === "ztpfDevices.name"))).toHaveLength(0);
   });
 
   test("a prefetch that fails is silent, and the click still works", () => {
-    const { $scope, $httpBackend } = boot({ prefetchDevices: 0, layout: "console" });
+    const { $scope, $httpBackend } = boot({ prefetchDevices: 0 });
     const g = $scope.tree[0];
     const d = g.deviceRows[0];
     // Simulate the prefetch having failed quietly: no cached list, no error.
@@ -1516,5 +1543,230 @@ describe("the ZTPF run/step board", () => {
     const { $scope } = boot({});
     // The fixture run declares 2 steps, 1 complete.
     expect($scope.runsView[0].progress).toEqual({ total: 2, complete: 1, percent: 50 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 1.0.19: two views over one filtered cube, the summary tiles as filter
+// controls, and the per-step report.
+// ---------------------------------------------------------------------------
+describe("the device view is a pivot of the run view", () => {
+  test("it is built on load, off the runs on screen, with no extra query", () => {
+    const urls = [];
+    const { $scope } = boot({}, { urls });
+    const before = urls.length;
+    $scope.setLayout("grid");
+    // No fetch: the rows were already folded out of runsView.
+    expect(urls).toHaveLength(before);
+    expect($scope.deviceGrid.map((d) => d.name).sort()).toEqual(["FG1", "FG2"]);
+  });
+
+  test("a device row carries its last run group and that run's clock", () => {
+    const { $scope } = boot({});
+    const fg1 = $scope.deviceGrid.filter((d) => d.name === "FG1")[0];
+    expect(fg1.lastRun).toBe("rg-2");
+    expect(fg1.lastRunStartedAt).toBe(900);
+    // createDate 900 + totalRunningTimeSeconds 60.
+    expect(fg1.lastRunFinishedAt).toBe(960);
+    expect(fg1.steps).toBe(1);
+  });
+
+  test("the device's own status field comes off the device record", () => {
+    const { $scope } = boot({}, {
+      devices: hydra([Object.assign({}, DEVICES[0], { status: qs("Ok") }), DEVICES[1]])
+    });
+    expect($scope.deviceGrid.filter((d) => d.name === "FG1")[0].status).toBe("Ok");
+  });
+
+  test("ONE filter narrows both views, because there is one cube", () => {
+    const { $scope } = boot({});
+    expect($scope.deviceGrid).toHaveLength(2);
+    $scope.facetToggle("device", "FG1");
+    expect($scope.deviceGrid.map((d) => d.name)).toEqual(["FG1"]);
+    // ...and the run view agrees, off the same pass.
+    expect($scope.runsView[0].factsView.map((f) => f.device)).toEqual(["FG1"]);
+  });
+
+  test("expanding a device fetches its last run's steps, then reuses them", () => {
+    const bodies = [];
+    const { $scope, $httpBackend } = boot({ autoExpandGroups: 0 }, { bodies });
+    const fg1 = $scope.deviceGrid.filter((d) => d.name === "FG1")[0];
+    $scope.toggleDeviceRow(fg1);
+    $httpBackend.flush();
+    expect($scope.isDeviceRowOpen(fg1)).toBe(true);
+    const rows = $scope.deviceStepsFor(fg1);
+    // Only FG1's steps, and no device column is needed to tell which.
+    expect(rows.map((r) => r.device)).toEqual(["FG1"]);
+    const n = bodies.length;
+    // A second device on the SAME run costs nothing: the list is cached per run.
+    const fg2 = $scope.deviceGrid.filter((d) => d.name === "FG2")[0];
+    $scope.toggleDeviceRow(fg2);
+    expect(bodies).toHaveLength(n);
+    expect($scope.deviceStepsFor(fg2).map((r) => r.device)).toEqual(["FG2"]);
+  });
+
+  test("the device's step list is narrowed by the same chips", () => {
+    const { $scope, $httpBackend } = boot({ autoExpandGroups: 0 });
+    const fg1 = $scope.deviceGrid.filter((d) => d.name === "FG1")[0];
+    $scope.toggleDeviceRow(fg1);
+    $httpBackend.flush();
+    expect($scope.deviceStepsFor(fg1)).toHaveLength(1);
+    // A status this device's step does not have empties its list rather than
+    // showing rows the filter above says are out of scope.
+    $scope.facetToggle("status", "Fail");
+    expect($scope.deviceStepsFor(fg1)).toHaveLength(0);
+  });
+});
+
+describe("the summary tiles are filter controls", () => {
+  test("Steps failed selects the status chip that produces that number", () => {
+    const { $scope } = boot({});
+    $scope.filterFailed();
+    expect($scope.facetOn("status", "Fail")).toBe(true);
+    // The list below now shows exactly what the tile counted.
+    expect($scope.runsView[0].factsView.every((f) => f.status === "Fail")).toBe(true);
+  });
+
+  test("Steps complete and Exceptions select their own axes", () => {
+    const { $scope } = boot({});
+    $scope.filterComplete();
+    expect($scope.facetOn("status", "Complete")).toBe(true);
+    $scope.filterExceptions();
+    expect($scope.facetOn("exception", "Exceptions Found")).toBe(true);
+  });
+
+  test("selecting a tile opens the filter panel", () => {
+    // A filter the user cannot see is the unseeable state this widget refuses
+    // to create -- the panel is shut by default.
+    const { $scope } = boot({});
+    expect($scope.facetsShown).toBe(false);
+    $scope.filterFailed();
+    expect($scope.facetsShown).toBe(true);
+  });
+
+  test("clicking the same tile again clears it, rather than trapping the view", () => {
+    const { $scope } = boot({});
+    $scope.filterFailed();
+    expect($scope.facetCount("status")).toBe(1);
+    $scope.filterFailed();
+    expect($scope.facetCount("status")).toBe(0);
+    expect($scope.facetOn("status", "Fail")).toBe(false);
+  });
+
+  test("a tile REPLACES the axis rather than adding to it", () => {
+    // The tile counts one value; leaving a previous chip on would narrow to
+    // something the number never described.
+    const { $scope } = boot({});
+    $scope.facetToggle("status", "Complete");
+    $scope.filterFailed();
+    expect($scope.facetOn("status", "Complete")).toBe(false);
+    expect($scope.facetOn("status", "Fail")).toBe(true);
+  });
+});
+
+describe("a step opens to the report it produced", () => {
+  function openFirstStep(opts) {
+    // boot() already flushes, and autoExpand opens the newest run during that
+    // load -- so the step list is on screen by the time this returns.
+    const h = boot({ autoExpandGroups: 1 }, opts);
+    const g = h.$scope.runsView[0];
+    const st = h.$scope.stepsFor(g).filter((s) => s.uuid === "s1")[0];
+    return Object.assign(h, { g, st });
+  }
+
+  test("the report is NOT fetched with the step list", () => {
+    // outputMarkdown is a whole document per step; a forty-step run would be
+    // most of a megabyte of text nobody has opened.
+    const { bodies } = (() => {
+      const bodies = [];
+      boot({}, { bodies });
+      return { bodies };
+    })();
+    expect(bodies.some((b) => (b.__selectFields || []).indexOf("outputMarkdown") !== -1))
+      .toBe(false);
+  });
+
+  test("expanding one fetches just that step, by uuid", () => {
+    const bodies = [];
+    const { $scope, $httpBackend, st } = openFirstStep({ bodies });
+    $scope.toggleStep(st);
+    $httpBackend.flush();
+    const req = bodies.filter((b) =>
+      (b.__selectFields || []).indexOf("outputMarkdown") !== -1)[0];
+    expect(req).toBeTruthy();
+    expect(req.filters[0]).toEqual({ field: "uuid", operator: "eq", value: "s1" });
+    expect($scope.stepDocStatus(st)).toBe("ok");
+    expect($scope.stepDocOf(st)).toMatch(/All good/);
+  });
+
+  test("reopening the same step costs no second request", () => {
+    const bodies = [];
+    const { $scope, $httpBackend, st } = openFirstStep({ bodies });
+    $scope.toggleStep(st);
+    $httpBackend.flush();
+    const n = bodies.length;
+    $scope.toggleStep(st);   // shut
+    $scope.toggleStep(st);   // open again
+    expect(bodies).toHaveLength(n);
+  });
+
+  test("a step that produced no report says so, rather than spinning forever", () => {
+    const { $scope, $httpBackend, g } = openFirstStep({});
+    const s2 = $scope.stepsFor(g).filter((s) => s.uuid === "s2")[0];
+    $scope.toggleStep(s2);
+    $httpBackend.flush();
+    expect($scope.stepDocStatus(s2)).toBe("empty");
+  });
+
+  test("a step with no uuid is not expandable at all", () => {
+    // Expandable-onto-a-permanent-spinner is worse than not expandable.
+    const { $scope } = boot({});
+    $scope.toggleStep({ uuid: "" });
+    expect($scope.isStepOpen({ uuid: "" })).toBe(false);
+  });
+
+  test("the step list carries the output status message for the hover", () => {
+    const { $scope, st } = openFirstStep({});
+    expect(st.message).toBe("No exceptions found.");
+  });
+});
+
+describe("the run row reads the run group's own status", () => {
+  test("a group stamped Complete is not badged IN PROGRESS by a stale queue row", () => {
+    // The live shape: every step's queueStatus is Running, every step's status
+    // is Complete, and the group says Complete.
+    const { $scope } = boot({}, {
+      groups: hydra([Object.assign({}, GROUPS[0], {
+        status: qs("Complete"), totalStepsComplete: 2
+      })]),
+      facts: [{ grp: "rg-2", device: "FG1", action: "A", status: "Complete",
+                queueStatus: "Running", exception: "OK", done: true, secs: 5, n: 2 }]
+    });
+    expect($scope.runsView[0].verdict).toBe("healthy");
+    expect($scope.summary.inFlight).toBe(0);
+  });
+
+  test("the group status is requested at all", () => {
+    const bodies = [];
+    boot({}, { bodies });
+    const groupReq = bodies.filter((b) =>
+      (b.__selectFields || []).indexOf("totalStepsComplete") !== -1)[0];
+    expect(groupReq.__selectFields).toContain("status");
+    expect(groupReq.__selectFields).toContain("modifyDate");
+  });
+
+  test("the fact cube asks for stepDone, which is what in-flight counts", () => {
+    const bodies = [];
+    boot({}, { bodies });
+    const cube = bodies.filter((b) => (b.aggregates || [])
+      .some((a) => a.alias === "exception"))[0];
+    expect(cube.aggregates.some((a) => a.field === "stepDone")).toBe(true);
+  });
+
+  test("run groups done and running come off the declared counters", () => {
+    const { $scope } = boot({});
+    // 1 of 2 steps complete: declared, and therefore still in progress.
+    expect($scope.summary.runsDone).toBe(0);
+    expect($scope.summary.runsInProgress).toBe(1);
   });
 });

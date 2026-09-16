@@ -495,6 +495,54 @@
   R.runtimeText = runtimeText;
   R.runtimeSeconds = runtimeSeconds;
 
+  /** When a run group finished, as an epoch second, or 0 while it is running.
+   *
+   *  The module carries no completion timestamp of its own -- only a start
+   *  (createDate) and a duration. Adding the duration to the start is exact
+   *  when the platform reported one, and `modifyDate` is the honest fallback:
+   *  the last thing that touched the record was its final step reporting in.
+   *  A running group returns 0 rather than `now`, because a completion time
+   *  that advances every time you look at it is not a completion time. */
+  function groupFinishedAt(g) {
+    if (!g) return 0;
+    if (g.ztpfRunning) return 0;
+    var start = Number(g.createDate) || 0;
+    var secs = runtimeSeconds(g);
+    if (start && secs > 0) return start + secs;
+    return Number(g.modifyDate) || 0;
+  }
+  R.groupFinishedAt = groupFinishedAt;
+
+  /** A run group's verdict FROM ITS OWN STATUS FIELD.
+   *
+   *  The run group carries the outcome the platform decided on, and that is
+   *  what the row must say. The previous reading rolled the verdict up out of
+   *  the steps instead, which is how a group whose every step had completed --
+   *  5 of 5, 100% -- still badged IN PROGRESS: one step's queue row had never
+   *  been reset, and the roll-up believed it over the group's own "Complete".
+   *
+   *  Returns "" when the group carries no status, so the caller can fall back
+   *  to the step roll-up for a record the automation has not stamped yet. */
+  var GROUP_STATUS_VERDICT = {
+    "Complete":  "healthy",
+    "Fail":      "failed",
+    "Cancelled": "cancelled",
+    "Running":   "running",
+    "Queued":    "pending",
+    "New":       "pending",
+    "Preparing": "pending",
+    "Ready":     "pending",
+    "Input Needed": "pending"
+  };
+  function groupStatusVerdict(status) {
+    var c = normalizeStatus(status);
+    if (!c) return "";
+    // An unmapped spelling is NOT progress -- that assumption is what held a
+    // finished fleet at IN PROGRESS. It reads as its own state instead.
+    return GROUP_STATUS_VERDICT[c] || "unknown";
+  }
+  R.groupStatusVerdict = groupStatusVerdict;
+
   function runGroupRows(groups, steps, limit) {
     var failByGroup = {}, stepsByGroup = {}, devsByGroup = {};
     (steps || []).forEach(function (s) {
@@ -517,6 +565,12 @@
         runtime: runtimeText(g),
         seconds: runtimeSeconds(g),
         running: !!g.ztpfRunning,
+        // The run group's OWN outcome picklist. This is the authority on how
+        // the run ended -- see groupStatusVerdict for why it outranks the
+        // step roll-up that used to decide it.
+        status: normalizeStatus(g.status),
+        startedAt: Number(g.createDate) || 0,
+        finishedAt: groupFinishedAt(g),
         tags: tagList(g),
         devices: seen.sort(),
         createDate: Number(g.createDate) || 0
@@ -557,6 +611,12 @@
         runtime: runtimeText(g),
         seconds: runtimeSeconds(g),
         running: !!g.ztpfRunning,
+        // The run group's OWN outcome picklist. This is the authority on how
+        // the run ended -- see groupStatusVerdict for why it outranks the
+        // step roll-up that used to decide it.
+        status: normalizeStatus(g.status),
+        startedAt: Number(g.createDate) || 0,
+        finishedAt: groupFinishedAt(g),
         tags: tagList(g),
         devices: seen.sort(),
         createDate: Number(g.createDate) || 0
@@ -1019,7 +1079,11 @@
     // FINISHED, and this report covers runs that never touch firmware.
     exception: { label: "Exceptions",  color: "#f0a63a", order: 3 },
     healthy:   { label: "Complete",    color: "#35c98a", order: 4 },
-    "no-data": { label: "No data",     color: "#6b7280", order: 5 }
+    // Reachable only from a run group's OWN status field -- a device roll-up
+    // has no way to say either of these.
+    cancelled: { label: "Cancelled",   color: "#808080", order: 5 },
+    unknown:   { label: "Unknown",     color: "#9aa0a6", order: 6 },
+    "no-data": { label: "No data",     color: "#6b7280", order: 7 }
   };
   R.VERDICT = VERDICT;
   function verdictColor(v) { return (VERDICT[v] || VERDICT["no-data"]).color; }
@@ -1195,8 +1259,13 @@
    *  quiet box than on a busy one. */
   var RANGES = [
     { id: "24h", label: "24 hours", days: 1 },
+    { id: "48h", label: "48 hours", days: 2 },
+    { id: "72h", label: "72 hours", days: 3 },
+    { id: "5d",  label: "5 days",   days: 5 },
     { id: "7d",  label: "7 days",   days: 7 },
+    { id: "15d", label: "15 days",  days: 15 },
     { id: "30d", label: "30 days",  days: 30 },
+    { id: "60d", label: "60 days",  days: 60 },
     { id: "90d", label: "90 days",  days: 90 },
     { id: "all", label: "All time", days: 0 }
   ];
@@ -1492,6 +1561,10 @@
         action: facetValue(r && r.action),
         status: facetValue(resolveStatus(r && r.status, r && r.queueStatus)),
         exception: facetValue(r && r.exception),
+        // The record's own finished flag, grouped alongside the rest so
+        // "how many steps are still in flight" is a sum over the cube rather
+        // than an inference from a status vocabulary that lies about it.
+        done: !!(r && r.done),
         steps: Number(r && r.n) || 0,
         seconds: Number(r && r.secs) || 0
       };
@@ -1650,12 +1723,18 @@
     c.narrowed = facts.length !== (g.facts || []).length;
     // Steps SHOWN, and their outcome mix -- the numbers on the run row.
     var t = { total: 0, complete: 0, failed: 0, running: 0, pending: 0,
-              cancelled: 0, exceptions: 0, seconds: 0, unknown: 0, unknownValues: {} };
+              cancelled: 0, exceptions: 0, seconds: 0, unknown: 0,
+              done: 0, inFlight: 0, unknownValues: {} };
     var devs = {};
     facts.forEach(function (f) {
       t.total += f.steps;
       t.seconds += f.seconds;
       devs[f.device] = true;
+      // IN FLIGHT comes from stepDone and from nothing else. Every status-
+      // derived version of this number counted finished steps whose queue row
+      // was never reset -- which is the entire reason the summary read
+      // "683 steps in flight" over a fleet that had finished.
+      if (f.done) t.done += f.steps; else t.inFlight += f.steps;
       // f.status is already canonical -- every producer runs it through
       // resolveStatus -- so PENDING here means genuinely queued, and the
       // final branch means a value no synonym covers. Those get their own
@@ -1715,6 +1794,16 @@
    *  outrank progress, progress outranks done -- the precedence the rest of
    *  the widget already uses, one level down. */
   function runVerdict(g) {
+    // THE RUN GROUP'S OWN STATUS WINS. It is the outcome the platform decided
+    // on for this run, and every other reading here is an inference from the
+    // steps underneath it. Inferring was the bug: a group at 5 of 5 steps,
+    // 100% complete, badged IN PROGRESS because one step's queue row had
+    // never been reset. The group said "Complete" the whole time.
+    var own = groupStatusVerdict(g && g.status);
+    if (own) return own;
+    // No status on the record -- a run the automation has not stamped yet.
+    // Fall back to the step roll-up, in the precedence the widget has always
+    // used one level down.
     var t = (g && g.steps) || {};
     if (t.failed > 0) return "failed";
     if (g && g.running) return "running";
@@ -1740,12 +1829,22 @@
     var rows = view || [];
     var devs = {}, acts = {};
     var t = { total: 0, complete: 0, failed: 0, running: 0, pending: 0,
-              cancelled: 0, exceptions: 0, seconds: 0 };
+              cancelled: 0, exceptions: 0, seconds: 0, done: 0, inFlight: 0 };
     var declared = 0, declaredDone = 0, timed = 0, timedSecs = 0;
+    // A run group is DONE when it has reported every step it declared. This
+    // reads the two counters the run group record keeps itself -- totalSteps
+    // and totalStepsComplete -- rather than asking the step rows, because the
+    // declared total counts steps that have not produced a record yet and a
+    // roll-up over records cannot see those at all.
+    var runsDone = 0, runsInProgress = 0;
     rows.forEach(function (g) {
       var s = g.steps || {};
       ["total", "complete", "failed", "running", "pending", "cancelled",
-       "exceptions", "seconds"].forEach(function (k) { t[k] += s[k] || 0; });
+       "exceptions", "seconds", "done", "inFlight"].forEach(function (k) { t[k] += s[k] || 0; });
+      var dTotal = Number(g.totalSteps) || 0;
+      var dDone = Number(g.complete) || 0;
+      if (dTotal > 0 && dDone >= dTotal) runsDone += 1;
+      else if (dTotal > 0) runsInProgress += 1;
       (g.deviceNames || []).forEach(function (d) { devs[d] = true; });
       (g.factsView || []).forEach(function (f) { acts[f.action] = true; });
       declared += (g.progress && g.progress.total) || 0;
@@ -1766,6 +1865,12 @@
       pending: t.pending,
       cancelled: t.cancelled,
       exceptions: t.exceptions,
+      // Steps the platform has marked finished, and those it has not.
+      stepsDone: t.done,
+      inFlight: t.inFlight,
+      // Run groups by declared progress -- see runsDone above.
+      runsDone: runsDone,
+      runsInProgress: runsInProgress,
       percent: declared ? Math.round(declaredDone / declared * 100) : 0,
       avgSeconds: avg,
       avgRuntime: humanSeconds(avg)
@@ -1789,11 +1894,13 @@
                 (worst ? ", newest " + worst.name : "")
       };
     }
-    if (s.running || s.pending) {
+    // IN FLIGHT is the stepDone count, not a status roll-up. The status
+    // version of this sentence announced hundreds of steps "still in flight"
+    // on a fleet where every one of them had finished.
+    if (s.inFlight) {
       return {
         level: "running",
-        text: (s.running + s.pending) + " step" +
-              ((s.running + s.pending) === 1 ? "" : "s") + " still in flight",
+        text: s.inFlight + " step" + (s.inFlight === 1 ? "" : "s") + " still in flight",
         detail: s.complete + " complete of " + s.steps + " reported, across " +
                 rows.length + " run" + (rows.length === 1 ? "" : "s") + ". No failures."
       };
@@ -1823,9 +1930,15 @@
     return (aggRows || []).map(function (r) {
       var status = facetValue(resolveStatus(r && r.status, r && r.queueStatus));
       var exception = facetValue(r && r.exception);
+      var uuid = (r && r.uuid) || "";
       return {
-        key: facetValue(r && r.device) + "#" + (Number(r && r.stepNumber) || 0) +
-             "#" + facetValue(r && r.step),
+        // The step's own uuid when the aggregate carried one -- it is unique
+        // by construction, which the device/number/name triple is not: two
+        // runs of the same playbook against the same device collide on it,
+        // and a colliding `track by` is an ngRepeat:dupes throw.
+        key: uuid || (facetValue(r && r.device) + "#" +
+             (Number(r && r.stepNumber) || 0) + "#" + facetValue(r && r.step)),
+        uuid: uuid,
         device: facetValue(r && r.device),
         stepNumber: Number(r && r.stepNumber) || 0,
         name: facetValue(r && r.step),
@@ -1833,14 +1946,41 @@
         status: status,
         color: statusColor(status),
         exception: exception,
+        // The platform's own sentence about the output -- "No exceptions
+        // found.", or what it found. Surfaced on hover over the exception
+        // cell rather than in a column of its own: it is a paragraph, and a
+        // paragraph per row would be the whole table.
+        message: (r && r.message) || "",
+        // stepDone is the record's OWN "is this finished" flag, and it is the
+        // only honest source for it. Deriving in-flight from the status
+        // counted every step whose queue row was left at Running, which on
+        // one lab box was 683 steps that had all actually finished.
+        done: r ? !!r.done : false,
         bad: status === "Fail",
         flagged: exception === "Exceptions Found",
+        startedAt: aggStamp(r && r.startedAt),
+        finishedAt: aggStamp(r && r.finishedAt),
         seconds: Number(r && r.secs) || 0
       };
     }).sort(function (a, b) {
       return a.device.localeCompare(b.device) || (a.stepNumber - b.stepNumber);
     });
   }
+
+  /** An aggregate `max` over a timestamp column comes back as a FORMATTED UTC
+   *  string ("2026-09-15 18:35:42"), not as the epoch the record stores. Safari
+   *  rejects that spelling outright from `new Date`, so it is parsed by hand
+   *  and returned as epoch seconds -- the unit every other stamp here uses. */
+  function aggStamp(v) {
+    if (v == null || v === "") return 0;
+    if (typeof v === "number") return v;
+    var n = Number(v);
+    if (isFinite(n) && n > 0) return n;
+    var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(v));
+    if (!m) return 0;
+    return Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000);
+  }
+  R.aggStamp = aggStamp;
   R.groupStepRows = groupStepRows;
 
   /** Apply the active step-level chips to one run's step list, so the rows
@@ -1860,6 +2000,137 @@
     });
   }
   R.filterStepRows = filterStepRows;
+
+  // ======================================================================
+  // THE DEVICE VIEW
+  // ======================================================================
+  /** The same facts, pivoted onto the DEVICE instead of the run group.
+   *
+   *  It is built from `runsView` -- the runs that survived the filter, each
+   *  carrying only the facts that survived it -- and NOT from a second query.
+   *  That is what makes one filter panel serve both views: a chip narrows the
+   *  fact cube once, and the two layouts are two folds of the same narrowed
+   *  cube. A device view sourced from its own fetch would answer a subtly
+   *  different question than the chips above it claim to be asking, which is
+   *  the class of defect this widget has already shipped twice.
+   *
+   *  `deviceIndex` supplies the identity columns the cube cannot carry -- the
+   *  device's own status picklist, its IP and platform, and the uuid a deep
+   *  link needs. A device the record fetch never returned still gets a row:
+   *  dropping it would make the step counts disagree with the run view.
+   */
+  function deviceGridRows(view, deviceIndex) {
+    var idx = deviceIndex || {};
+    var byDevice = {};
+    (view || []).forEach(function (g) {
+      (g.factsView || []).forEach(function (f) {
+        var row = byDevice[f.device];
+        if (!row) {
+          var rec = idx[f.device] || {};
+          row = byDevice[f.device] = {
+            name: f.device,
+            uuid: rec.uuid || "",
+            managementIP: rec.managementIP || "",
+            platform: rec.platform || "",
+            firmware: rec.firmware || "",
+            // The DEVICE's own status picklist ("Ok"), which is a different
+            // question from how its steps went -- it is about the box, not
+            // about the run.
+            status: pick(rec.status) || "",
+            connectionStatus: rec.connectionStatus || "",
+            configStatus: rec.configStatus || "",
+            tags: tagList(rec),
+            orphan: !idx[f.device],
+            steps: 0, complete: 0, failed: 0, running: 0, pending: 0,
+            cancelled: 0, exceptions: 0, unknown: 0, done: 0, inFlight: 0,
+            seconds: 0, runs: 0,
+            // The LAST run this device took part in, and its clock. "Last"
+            // is by the run's start, not by whichever fact was walked last.
+            lastRun: "", lastRunAt: 0, lastRunStartedAt: 0, lastRunFinishedAt: 0,
+            lastRunStatus: "", lastRunVerdict: "",
+            runNames: {}
+          };
+        }
+        row.steps += f.steps;
+        row.seconds += f.seconds;
+        if (f.done) row.done += f.steps; else row.inFlight += f.steps;
+        if (f.status === "Complete") row.complete += f.steps;
+        else if (f.status === "Fail") row.failed += f.steps;
+        else if (f.status === "Running") row.running += f.steps;
+        else if (f.status === "Cancelled") row.cancelled += f.steps;
+        else if (PENDING[f.status]) row.pending += f.steps;
+        else row.unknown += f.steps;
+        if (f.exception === "Exceptions Found") row.exceptions += f.steps;
+        if (!row.runNames[g.name]) { row.runNames[g.name] = true; row.runs += 1; }
+        var at = Number(g.startedAt) || Number(g.createDate) || 0;
+        if (!row.lastRun || at > row.lastRunAt) {
+          row.lastRun = g.name;
+          row.lastRunAt = at;
+          row.lastRunStartedAt = at;
+          row.lastRunFinishedAt = Number(g.finishedAt) || 0;
+          row.lastRunStatus = g.status || "";
+          row.lastRunVerdict = g.verdict || "";
+          row.lastRunUuid = g.uuid || "";
+        }
+      });
+    });
+    return Object.keys(byDevice).map(function (k) {
+      var r = byDevice[k];
+      delete r.runNames;
+      r.percent = r.steps ? Math.round(r.complete / r.steps * 100) : 0;
+      // The device row's verdict is about THE RUN it last took part in, which
+      // is the run whose steps are listed when the row is expanded. Reading
+      // the device's own status field here instead would badge a healthy box
+      // green above a list of failed steps.
+      r.verdict = deviceRunVerdict(r);
+      r.bar = stepBar({ complete: r.complete, failed: r.failed, running: r.running,
+                        cancelled: r.cancelled, pending: r.pending,
+                        total: r.steps }, r.steps);
+      return r;
+    }).sort(function (a, b) {
+      // Anything failed first -- that is what the grid is scanned for --
+      // then the newest run, then by name so the order is stable.
+      return (b.failed > 0) - (a.failed > 0) ||
+             (b.lastRunAt - a.lastRunAt) ||
+             a.name.localeCompare(b.name);
+    });
+  }
+  R.deviceGridRows = deviceGridRows;
+
+  /** One word for a device's showing across the filtered runs. Same
+   *  precedence the rest of the widget uses; in-flight is read from stepDone,
+   *  never from a status. */
+  function deviceRunVerdict(r) {
+    if (!r || !r.steps) return "no-data";
+    if (r.failed > 0) return "failed";
+    if (r.inFlight > 0) return "running";
+    if (r.exceptions > 0) return "exception";
+    if (r.unknown > 0 && !r.complete) return "unknown";
+    if (r.cancelled > 0 && !r.complete) return "cancelled";
+    return "healthy";
+  }
+  R.deviceRunVerdict = deviceRunVerdict;
+
+  /** The steps of ONE device inside one run, in the run view's own shape but
+   *  without the device column -- the caller already knows the device, and
+   *  repeating it down every row of a device's own drill-down is noise. */
+  function deviceStepRows(rows, deviceName) {
+    return (rows || []).filter(function (r) { return r.device === deviceName; })
+      .sort(function (a, b) { return a.stepNumber - b.stepNumber; });
+  }
+  R.deviceStepRows = deviceStepRows;
+
+  R.csvDeviceGrid = function (rows) {
+    return toCsv(
+      ["Device", "Status", "Last run group", "Run started", "Run completed",
+       "Steps", "Complete", "Failed", "In flight", "Exceptions", "Verdict"],
+      (rows || []).map(function (r) {
+        return [r.name, r.status, r.lastRun,
+                r.lastRunStartedAt ? new Date(r.lastRunStartedAt * 1000).toISOString() : "",
+                r.lastRunFinishedAt ? new Date(r.lastRunFinishedAt * 1000).toISOString() : "",
+                r.steps, r.complete, r.failed, r.inFlight, r.exceptions, r.verdict];
+      }));
+  };
 
   R.csvRunSteps = function (view) {
     var rows = [];

@@ -33,6 +33,9 @@ const GROUPS = FIX('ztpf_run_groups');
 // way the server does. Deriving both from the same STEPS fixture keeps one
 // source of truth: change the fixture and the aggregate follows.
 const memberOf = (o) => (o && o['hydra:member']) || [];
+// One named step is made to produce NO report, so "this step produced no
+// report" stays distinguishable from a failed fetch in an actual browser.
+const STEP_WITH_NO_REPORT = 'Diff running config';
 const relName = (r) => (Array.isArray(r) ? (r[0] || {}).name : (r || {}).name) || '';
 const statusOf = (s) => (s.queueStatus && s.queueStatus.itemValue) || s.queueStatus || '';
 
@@ -81,6 +84,16 @@ const STEP_FAILS = failedSteps();
 const actionOf = (s) => relName(s.ztpfAutomationActions) || s.triggerKey || '(none)';
 const exceptionOf = (s) => (s.outputStatus && s.outputStatus.itemValue) ||
   (statusOf(s) === 'Fail' ? 'Exceptions Found' : 'OK');
+// `stepDone` is the record's own finished flag, synthesised here for the same
+// reason as the two above. On the live box every step that has reached a
+// terminal status carries stepDone true -- INCLUDING the ones whose
+// queueStatus was left at Running, which is the whole point: in flight is a
+// sum over this field and never over the status vocabulary.
+const TERMINAL_STATUS = { Complete: 1, Fail: 1, Cancelled: 1, Canceled: 1 };
+const doneOf = (s) => !!TERMINAL_STATUS[statusOf(s)];
+// A short sentence about the output; the exception cell shows it on hover.
+const messageOf = (s) => s.outputStatusMessage ||
+  (exceptionOf(s) === 'Exceptions Found' ? 'Exceptions found.' : 'No exceptions found.');
 
 function factCube() {
   const by = new Map();
@@ -89,8 +102,9 @@ function factCube() {
     const device = relName(s.ztpfDevices);
     if (!device || !grp) return;
     const row = { grp, device, action: actionOf(s), status: statusOf(s),
-                  exception: exceptionOf(s) };
-    const key = [row.grp, row.device, row.action, row.status, row.exception].join('|');
+                  exception: exceptionOf(s), done: doneOf(s) };
+    const key = [row.grp, row.device, row.action, row.status, row.exception,
+                 row.done].join('|');
     const got = by.get(key) || Object.assign({ secs: 0, n: 0 }, row);
     got.n += 1;
     got.secs += Number(s.stepTimeSeconds) || 0;
@@ -100,14 +114,24 @@ function factCube() {
 }
 const FACTS = factCube();
 
+const stampOf = (v) => (Number(v) > 0
+  ? new Date(Number(v) * 1000).toISOString().replace('T', ' ').replace(/\..*/, '')
+  : null);
+
 // One run's steps, as the aggregate the expand fetches.
 function stepsForGroup(names) {
   const want = [].concat(names || []);
   const m = memberOf(STEPS)
     .filter((s) => want.indexOf(relName(s.ztpfRunGroups) || s.ztpfGroup) !== -1)
     .map((s) => ({
-      device: relName(s.ztpfDevices), stepNumber: s.stepNumber, step: s.name,
-      action: actionOf(s), status: statusOf(s), exception: exceptionOf(s),
+      // Grouped by uuid on the real box, so each row IS one step.
+      uuid: s.uuid, device: relName(s.ztpfDevices), stepNumber: s.stepNumber,
+      step: s.name, action: actionOf(s), status: statusOf(s),
+      exception: exceptionOf(s), message: messageOf(s), done: doneOf(s),
+      // A `max` over a timestamp column returns a formatted UTC STRING, not
+      // the epoch the record carries. Emit what the platform emits.
+      startedAt: stampOf(s.stepStartTimestamp),
+      finishedAt: stampOf(s.stepStopTimestamp),
       secs: Number(s.stepTimeSeconds) || 0
     }));
   return { 'hydra:member': m, 'hydra:totalItems': m.length };
@@ -134,16 +158,22 @@ test.describe('ztpRunReport', () => {
   let id;
   test.beforeAll(async ({ request }) => { id = await resolveId(request); });
 
-  // Every spec below states the layout it is about. `mount(page)` with no
-  // config would silently ride on whatever the current default is, and the
-  // default is exactly what this change moved.
-  async function mountAnswer(page, config) {
-    return mount(page, Object.assign({ layout: 'answer' }, config || {}));
-  }
-
   // The six filter axes are behind a Filters toggle -- they are the widest
   // thing on the page and most sessions narrow once, so the panel is shut on
   // arrival. Any spec that asserts ON an axis has to open it first.
+  // The newest run group in the capture -- the one the runs view opens itself.
+  const NEWEST = 'ztpf-1787603831-118';
+
+  // The newest run opens ITSELF on arrival (config.autoExpandGroups), so a
+  // spec that just clicks the header closes the thing it wanted to read.
+  // Open by intent, not by toggling.
+  async function openRun(run) {
+    const body = run.getByTestId('rr-run-body');
+    if (!(await body.count())) await run.getByTestId('rr-run-head').click();
+    await expect(body).toBeVisible();
+    return body;
+  }
+
   async function openFilters(page) {
     const panel = page.getByTestId('rr-facets');
     if (await panel.count() && await panel.isVisible()) return panel;
@@ -176,8 +206,21 @@ test.describe('ztpRunReport', () => {
         if (alias.indexOf('exception') !== -1) return r.fulfill(json(FACTS));
         return r.fulfill(json(STEP_AGG));
       }
-      // THREE reads share this URL now. A per-device filter is the lazy phase
-      // fetch; anything else is the failures-only slice.
+      // FOUR reads share this URL now. A uuid filter is one step's rendered
+      // report, fetched only when a step is expanded; a per-device filter is
+      // the lazy phase fetch; anything else is the failures-only slice.
+      const byUuid = (body.filters || []).filter((f) => f.field === 'uuid')[0];
+      if (byUuid) {
+        const rec = memberOf(STEPS).filter((x) => x.uuid === byUuid.value)[0] || {};
+        return r.fulfill(json({ 'hydra:member': [{
+          uuid: byUuid.value,
+          // outputMarkdown is not in the capture -- it is a whole rendered
+          // document per step, which is exactly why it is never fetched with
+          // the list. Synthesised here, per-step, so "empty" stays testable.
+          outputMarkdown: rec.name === STEP_WITH_NO_REPORT ? ''
+            : '# ' + (rec.name || 'Step') + '\n\nRendered report for ' + byUuid.value + '.'
+        }], 'hydra:totalItems': 1 }));
+      }
       const byDevice = (body.filters || []).filter((f) => f.field === 'ztpfDevices.name')[0];
       if (byDevice) return r.fulfill(json(stepsForDevices(byDevice.value)));
       return r.fulfill(json(STEP_FAILS));
@@ -193,8 +236,21 @@ test.describe('ztpRunReport', () => {
       'hydra:totalItems': memberOf(doc).length
     });
     const EMPTY = { 'hydra:member': [], 'hydra:totalItems': 0 };
-    const groupsDoc = (config && config.__noGroups) ? EMPTY
+    // The run group's OWN status picklist. Synthesised rather than written
+    // into the capture, for the same reason as the tags: the capture records
+    // what one appliance returned, and it predates this projection. Opt-in,
+    // so the specs that exercise the FALLBACK (a run the automation has not
+    // stamped yet, which is what the raw fixture is) keep doing that.
+    const withStatus = (doc, values) => ({
+      'hydra:member': memberOf(doc).map((m, i) => Object.assign({}, m,
+        { status: { itemValue: values[i % values.length] } })),
+      'hydra:totalItems': memberOf(doc).length
+    });
+    let groupsDoc = (config && config.__noGroups) ? EMPTY
       : (config && config.__tags) ? tagged(GROUPS, [['wave006'], ['wave04']]) : GROUPS;
+    if (config && config.__groupStatus) {
+      groupsDoc = withStatus(groupsDoc, [].concat(config.__groupStatus));
+    }
     const devicesDoc = config && config.__tags
       ? tagged(DEVICES, [['edge'], ['core'], ['edge'], []]) : DEVICES;
     await page.route('**/api/query/ztpf_run_groups**', (r) => r.fulfill(json(groupsDoc)));
@@ -210,227 +266,231 @@ test.describe('ztpRunReport', () => {
   }
 
   test('mounts and renders the fleet with no controller error', async ({ page }) => {
-    await mountAnswer(page);
+    await mount(page, {});
     await expect(page.getByTestId('ztp-run-report-root')).toBeVisible();
-    await expect(page.getByTestId('kpi-devices')).toHaveText('4');
-    // One device failed in the CURRENT run. The device whose failure is in the
-    // PREVIOUS run must not be counted under the default scope.
-    await expect(page.getByTestId('kpi-devices-failed')).toContainText('1');
-    // The report's unit of success is the DEVICE. The step-level rate is still
-    // computed (the drill-down and the CSV use it) but it is deliberately not
-    // on the headline strip: a fleet can complete most of its steps and still
-    // have upgraded nothing.
-    await expect(page.getByTestId('kpi-device-rate')).toContainText('%');
-    await expect(page.getByTestId('rr-headline-text')).toContainText('1 of 4');
-    await expect(page.getByTestId('rr-truncated')).toHaveCount(0);
-  });
-
-  test('scope=all brings the previous run back into the totals', async ({ page }) => {
-    await mountAnswer(page, { scope: 'all' });
-    await expect(page.getByTestId('kpi-devices-failed')).toContainText('2');
-    await expect(page.getByTestId('rr-headline-text')).toContainText('2 of 4');
-  });
-
-  test('the failures callout names the step and the platform message', async ({ page }) => {
-    await mountAnswer(page);
-    const callout = page.getByTestId('rr-failed-callout');
-    await expect(callout).toBeVisible();
-    await expect(callout).toContainText('fgt-branch-02');
-    await expect(callout).toContainText('Get Port Details');
-    await expect(callout).toContainText('No Output Status Template');
-    await expect(page.getByTestId('rr-no-failures')).toHaveCount(0);
-  });
-
-  test('the donut draws real arcs, not an empty svg', async ({ page }) => {
-    await mountAnswer(page);
-    // The full-ring branch is the one that regresses silently: a single status
-    // covering 100% collapses to a zero-length path if drawn as one arc.
-    const paths = page.locator('[data-testid="rr-donut"] svg path');
-    expect(await paths.count()).toBeGreaterThan(0);
-    for (const d of await paths.evaluateAll((ns) => ns.map((n) => n.getAttribute('d')))) {
-      expect(d).toBeTruthy();
-      expect(d).not.toMatch(/NaN/);
-      expect(d.length).toBeGreaterThan(20);
-    }
-  });
-
-  test('per-device bars render one row per visible device', async ({ page }) => {
-    await mountAnswer(page);
-    await expect(page.locator('[data-testid="rr-bars"] .bar-row')).toHaveCount(4);
-  });
-
-  test('the failed KPI card filters the table to the failing device', async ({ page }) => {
-    await mountAnswer(page);
-    await page.getByTestId('kpi-devices-failed').click();
-    const rows = page.locator('[data-testid="rr-device-table"] tbody tr.dev-row');
-    await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toContainText('fgt-branch-02');
-    await page.getByTestId('rr-clear').click();
-    await expect(rows).toHaveCount(4);
-  });
-
-  test('search reaches into failure text, not just the device row', async ({ page }) => {
-    await mountAnswer(page);
-    await page.getByTestId('rr-search').fill('No Output Status');
-    const rows = page.locator('[data-testid="rr-device-table"] tbody tr.dev-row');
-    await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toContainText('fgt-branch-02');
-  });
-
-  test('a device row expands to its detail', async ({ page }) => {
-    await mountAnswer(page);
-    const rows = page.locator('[data-testid="rr-device-table"] tbody tr.dev-row');
-    await rows.filter({ hasText: 'fgt-branch-02' }).first().click();
-    await expect(page.locator('tr.fail-detail').first()).toBeVisible();
-    await expect(page.locator('tr.fail-detail').first()).toContainText('Get Port Details');
-  });
-
-  test('the run-group table joins failures onto a 100%-complete group', async ({ page }) => {
-    await mountAnswer(page);
-    const table = page.getByTestId('rr-group-table');
-    await expect(table).toBeVisible();
-    // The module's own rollup says 100% complete; the failure count comes from
-    // the step records. A group can be both.
-    const row = table.locator('tbody tr').first();
-    await expect(row).toContainText('100%');
-    await expect(row).toContainText('ztpf-1787603831-118');
-  });
-
-  test('CSV export downloads the filtered device set', async ({ page }) => {
-    await mountAnswer(page);
-    await page.getByTestId('kpi-devices-failed').click();
-    const [download] = await Promise.all([
-      page.waitForEvent('download'),
-      page.getByTestId('rr-csv-devices').click()
-    ]);
-    expect(download.suggestedFilename()).toMatch(/^ztp-devices-\d{8}-\d{4}\.csv$/);
-    const stream = await download.createReadStream();
-    const body = await new Promise((res, rej) => {
-      let s = ''; stream.on('data', (c) => { s += c; });
-      stream.on('end', () => res(s)); stream.on('error', rej);
-    });
-    const lines = body.trim().split('\r\n');
-    expect(lines[0]).toContain('Device');
-    expect(lines).toHaveLength(2);              // header + the one filtered device
-    expect(lines[1]).toContain('fgt-branch-02');
-  });
-
-  test('the failures CSV quotes a message so one failure stays one row', async ({ page }) => {
-    await mountAnswer(page);
-    const [download] = await Promise.all([
-      page.waitForEvent('download'),
-      page.getByTestId('rr-csv-failures').click()
-    ]);
-    const stream = await download.createReadStream();
-    const body = await new Promise((res, rej) => {
-      let s = ''; stream.on('data', (c) => { s += c; });
-      stream.on('end', () => res(s)); stream.on('error', rej);
-    });
-    expect(body.trim().split('\r\n')).toHaveLength(2);
-    expect(body).toContain('No Output Status Template');
-  });
-
-  test('PDF opens a printable report window carrying the failures', async ({ page, context }) => {
-    await mountAnswer(page);
-    // Stub print() before the click: an unhandled print dialog blocks the page
-    // and every later action in this spec would time out.
-    await context.addInitScript(() => { window.print = () => { window.__printed = true; }; });
-    const [popup] = await Promise.all([
-      page.waitForEvent('popup'),
-      page.getByTestId('rr-pdf').click()
-    ]);
-    await popup.waitForLoadState('domcontentloaded');
-    const text = await popup.locator('body').innerText();
-    expect(text).toContain('ZTP Run Report');
-    expect(text).toContain('Get Port Details');
-    expect(text).toContain('fgt-branch-01');
-    // The report must carry its charts inline -- the popup is a fresh document
-    // with no access to this page's scripts.
-    expect(await popup.locator('svg path').count()).toBeGreaterThan(0);
-    expect(await popup.locator('script').count()).toBe(0);
-    await popup.close();
+    // ONE summary band now, above the view switch and belonging to neither
+    // view -- both layouts are folds of the same filtered cube.
+    await expect(page.getByTestId('rr-kpis-runs')).toBeVisible();
+    await expect(page.getByTestId('kpi-runs')).toHaveText('2');
   });
 
   // -------------------------------------------------------------------------
-  // Three layouts. These render each one in a real browser, because the whole
-  // point of the feature is that the OTHER two are reachable -- a switcher
-  // that flips a scope flag while only one body is ever wired up would pass
-  // every unit test and show an empty widget.
+  // TWO views, and only two. These render each one in a real browser, because
+  // the whole point is that the other is reachable -- a switcher that flips a
+  // scope flag while only one body is ever wired up would pass every unit test
+  // and show an empty widget.
   // -------------------------------------------------------------------------
-  test('the switcher moves between all four layouts', async ({ page }) => {
-    await mountAnswer(page);
-    await expect(page.getByTestId('rr-layout-body-answer')).toBeVisible();
-    await expect(page.getByTestId('rr-device-table')).toBeVisible();
+  test('the switcher moves between the two views, and offers only those', async ({ page }) => {
+    await mount(page, {});
+    await expect(page.getByTestId('rr-layout-body-groups')).toBeVisible();
 
-    await page.getByTestId('rr-layout-console').click();
-    await expect(page.getByTestId('rr-layout-body-console')).toBeVisible();
-    await expect(page.getByTestId('rr-layout-body-answer')).toHaveCount(0);
+    // The retired layouts are not merely hidden -- they are not offered.
+    await expect(page.getByTestId('rr-layout-answer')).toHaveCount(0);
+    await expect(page.getByTestId('rr-layout-console')).toHaveCount(0);
+
+    const buttons = page.locator('[data-testid="rr-layout-switch"] button');
+    await expect(buttons).toHaveCount(2);
+    await expect(buttons.nth(0)).toHaveText('RunGroups');
+    await expect(buttons.nth(1)).toHaveText('Device Grid');
 
     await page.getByTestId('rr-layout-grid').click();
     await expect(page.getByTestId('rr-layout-body-grid')).toBeVisible();
-    await expect(page.getByTestId('rr-layout-body-console')).toHaveCount(0);
+    await expect(page.getByTestId('rr-layout-body-groups')).toHaveCount(0);
 
     await page.getByTestId('rr-layout-groups').click();
     await expect(page.getByTestId('rr-layout-body-groups')).toBeVisible();
     await expect(page.getByTestId('rr-layout-body-grid')).toHaveCount(0);
-
-    await page.getByTestId('rr-layout-answer').click();
-    await expect(page.getByTestId('rr-layout-body-answer')).toBeVisible();
   });
 
-  test('console shows one rail row per device and a detail pane for the selected one', async ({ page }) => {
-    await mountAnswer(page);
-    await page.getByTestId('rr-layout-console').click();
-    await expect(page.getByTestId('rr-rail-row')).toHaveCount(4);
-    // The default selection is the device that needs attention, not row one.
-    const detail = page.getByTestId('rr-detail');
-    await expect(detail).toBeVisible();
-    await expect(detail).toContainText('fgt-branch-02');
-    await expect(page.getByTestId('rr-detail-timeline')).toContainText('Get Port Details');
-
-    // Selecting another device re-points the pane.
-    await page.getByTestId('rr-rail-row').nth(1).click();
-    await expect(page.getByTestId('rr-detail')).toBeVisible();
-  });
-
-  test('grid draws one card per device, each with a step ribbon', async ({ page }) => {
-    await mountAnswer(page);
-    await page.getByTestId('rr-layout-grid').click();
-    const cards = page.getByTestId('rr-dev-card');
-    await expect(cards).toHaveCount(4);
-    // The ribbon is the run's shape -- a card with no cells is a dead card.
-    expect(await cards.first().locator('.c-ribbon i').count()).toBeGreaterThan(0);
-    await expect(cards.first()).toContainText('fgt-branch-02');
-  });
-
-  test('the shared filter reaches every layout, not just the table', async ({ page }) => {
-    await mountAnswer(page);
-    await page.getByTestId('rr-search').fill('fgt-branch-02');
-    await page.getByTestId('rr-layout-grid').click();
-    await expect(page.getByTestId('rr-dev-card')).toHaveCount(1);
-    await page.getByTestId('rr-layout-console').click();
-    await expect(page.getByTestId('rr-rail-row')).toHaveCount(1);
-  });
-
-  test('the headline states the verdict and jumps to the failing device', async ({ page }) => {
-    await mountAnswer(page);
-    await expect(page.getByTestId('rr-headline')).toBeVisible();
-    await expect(page.getByTestId('rr-headline-text')).toContainText('devices failed');
-    await page.getByTestId('rr-headline-cta').click();
-    await expect(page.getByTestId('rr-layout-body-console')).toBeVisible();
-    await expect(page.getByTestId('rr-detail')).toContainText('fgt-branch-02');
+  test('a dashboard still pinned to a retired layout renders the runs view', async ({ page }) => {
+    // A tile that came back blank after an upgrade reads as data loss.
+    await mount(page, { layout: 'console' });
+    await expect(page.getByTestId('rr-layout-body-groups')).toBeVisible();
+    await expect(page.getByTestId('rr-run').first()).toBeVisible();
   });
 
   // -------------------------------------------------------------------------
-  // RUNS layout -- the default. Run group -> STEPS, in a real DOM.
-  //
-  // Two levels, not three. The old shape put a device level in between, which
-  // cost a click and a request per device to reach the steps -- and the step
-  // row names its device anyway. The fixture fleet is shaped for this: the
-  // newest run carries four devices in four different states and reports 100%
-  // step completion while one of its steps has failed.
+  // THE DEVICE GRID: the same cube pivoted onto devices.
   // -------------------------------------------------------------------------
-  const NEWEST = 'ztpf-1787603831-118';
+  test('the device grid lists devices with their status, last run and clock', async ({ page }) => {
+    await mount(page, { layout: 'grid' });
+    const rows = page.getByTestId('rr-device');
+    await expect(rows.first()).toBeVisible();
+    const head = rows.first().getByTestId('rr-device-head');
+    // The device's own name, its step count, and the run it was last in.
+    await expect(head.getByTestId('rr-device-name')).not.toBeEmpty();
+    await expect(head.getByTestId('rr-device-stepcount')).not.toBeEmpty();
+    await expect(head.getByTestId('rr-device-lastrun')).toContainText('ztpf-');
+    // Started and completed are both stated; a finished run must not read as
+    // running, and a running one must not invent a completion time.
+    await expect(head.getByTestId('rr-device-run-started')).not.toBeEmpty();
+    await expect(head.getByTestId('rr-device-run-finished')).not.toBeEmpty();
+  });
+
+  test('clicking a device expands it to that run\'s steps, with no device column', async ({ page }) => {
+    await mount(page, { layout: 'grid' });
+    const row = page.getByTestId('rr-device').first();
+    await row.getByTestId('rr-device-head').click();
+    const table = row.getByTestId('rr-device-steps');
+    await expect(table).toBeVisible();
+    // Same shape as the run view's table, minus Device: the row you opened
+    // already names it.
+    const heads = table.locator('thead th');
+    await expect(heads).toHaveCount(7);
+    await expect(table.locator('thead')).not.toContainText('Device');
+    await expect(heads.nth(2)).toHaveText('Step');
+    await expect(heads.nth(3)).toHaveText('Automation action');
+    await expect(heads.nth(4)).toHaveText('Status');
+    await expect(heads.nth(5)).toHaveText('Exception');
+    await expect(row.getByTestId('rr-device-step').first()).toBeVisible();
+  });
+
+  test('the device grid carries the SAME filter panel as the runs view', async ({ page }) => {
+    await mount(page, { layout: 'grid' });
+    // Not a different set of chips, and not no chips at all.
+    await expect(page.getByTestId('rr-filter-toggle')).toBeVisible();
+    const panel = await openFilters(page);
+    await expect(panel.getByTestId('rr-facet-device')).toBeVisible();
+    await expect(panel.getByTestId('rr-facet-action')).toBeVisible();
+    await expect(panel.getByTestId('rr-facet-status')).toBeVisible();
+  });
+
+  test('one filter narrows both views, because there is one cube', async ({ page }) => {
+    await mount(page, { layout: 'grid' });
+    const before = await page.getByTestId('rr-device').count();
+    expect(before).toBeGreaterThan(1);
+    const panel = await openFilters(page);
+    await panel.getByTestId('rr-facet-device').locator('button.fc-chip').first().click();
+    await expect(page.getByTestId('rr-device')).toHaveCount(1);
+    // ...and the run view, off the same pass, agrees.
+    await page.getByTestId('rr-layout-groups').click();
+    await expect(page.getByTestId('rr-run').first()).toBeVisible();
+    await expect(page.getByTestId('rr-filter-toggle')).toContainText('1');
+  });
+
+  // -------------------------------------------------------------------------
+  // The summary tiles are filter controls.
+  // -------------------------------------------------------------------------
+  test('clicking Steps failed selects the chip that produces that number', async ({ page }) => {
+    await mount(page, {});
+    await page.getByTestId('kpi-steps-failed').click();
+    // The panel opens: a filter nobody can see is the state this widget
+    // refuses to create.
+    await expect(page.getByTestId('rr-facets')).toBeVisible();
+    const chip = page.getByTestId('rr-facet-status').locator('button.fc-chip', { hasText: 'Fail' });
+    await expect(chip.first()).toHaveClass(/\bon\b/);
+    await expect(page.getByTestId('rr-filter-toggle')).toContainText('1');
+  });
+
+  test('Steps complete and Exceptions each select their own axis', async ({ page }) => {
+    await mount(page, {});
+    await page.getByTestId('kpi-progress').click();
+    await expect(page.getByTestId('rr-facet-status')
+      .locator('button.fc-chip', { hasText: 'Complete' }).first()).toHaveClass(/\bon\b/);
+    await page.getByTestId('kpi-exceptions').click();
+    await expect(page.getByTestId('rr-facet-exception')
+      .locator('button.fc-chip', { hasText: 'Exceptions Found' }).first()).toHaveClass(/\bon\b/);
+  });
+
+  test('clicking the same tile twice clears it rather than trapping the view', async ({ page }) => {
+    await mount(page, {});
+    await page.getByTestId('kpi-steps-failed').click();
+    await expect(page.getByTestId('rr-filter-toggle')).toContainText('1');
+    await page.getByTestId('kpi-steps-failed').click();
+    await expect(page.getByTestId('rr-filter-toggle')).not.toContainText('1');
+  });
+
+  // -------------------------------------------------------------------------
+  // The run group's own status, and the step's own done flag.
+  // -------------------------------------------------------------------------
+  test('a run stamped Complete is not badged IN PROGRESS by a stale queue row', async ({ page }) => {
+    // THE BUG THIS REPLACES, end to end: the fixture's newest run is
+    // ztpfRunning true with a step still open, which used to be enough to
+    // badge it in progress. The group's own status says Complete.
+    await mount(page, { __groupStatus: 'Complete' });
+    const verdicts = page.getByTestId('rr-run-verdict');
+    await expect(verdicts.first()).toHaveText('Complete');
+    const count = await verdicts.count();
+    for (let i = 0; i < count; i += 1) {
+      await expect(verdicts.nth(i)).toHaveText('Complete');
+    }
+  });
+
+  test('a run stamped Fail is a failure however its steps look', async ({ page }) => {
+    await mount(page, { __groupStatus: 'Fail' });
+    await expect(page.getByTestId('rr-run-verdict').first()).toHaveText('Failed');
+  });
+
+  test('steps in flight counts the done flag, not the status vocabulary', async ({ page }) => {
+    // The capture holds 30 steps: 21 at a terminal status (so stepDone) and 9
+    // genuinely unfinished -- 8 Queued and 1 Running. In flight must be those
+    // 9. It must NOT be 1, which is what reading queueStatus === 'Running'
+    // gives, and it must not be 0 either: this number is a sum over the done
+    // flag, not a guess from any status.
+    await mount(page, { __groupStatus: 'Complete' });
+    await expect(page.getByTestId('kpi-running')).toHaveText('9');
+    // ...and the runs are still Complete, because that is the group's own
+    // status -- the two readings are independent on purpose.
+    await expect(page.getByTestId('rr-run-verdict').first()).toHaveText('Complete');
+  });
+
+  test('the summary counts run groups done and running separately', async ({ page }) => {
+    await mount(page, {});
+    // One fixture run has reported all 6 declared steps, the other 5 of 6.
+    await expect(page.getByTestId('kpi-runs-done')).toHaveText('1');
+    await expect(page.getByTestId('kpi-runs-inprogress')).toHaveText('1');
+  });
+
+  // -------------------------------------------------------------------------
+  // A step opens to the report it produced.
+  // -------------------------------------------------------------------------
+  test('a step expands to its output markdown, fetched only on demand', async ({ page }) => {
+    const stepReads = [];
+    await mount(page, {});
+    page.on('request', (req) => {
+      if (!/ztpf_device_automation_steps/.test(req.url())) return;
+      let b = {};
+      try { b = JSON.parse(req.postData() || '{}'); } catch (e) { /* ignore */ }
+      if ((b.filters || []).some((f) => f.field === 'uuid')) stepReads.push(b);
+    });
+    const run = page.getByTestId('rr-run').first();
+    await openRun(run);
+    const step = run.getByTestId('rr-step').first();
+    await expect(step).toBeVisible();
+    // Nothing fetched yet: the report is not carried with the list.
+    expect(stepReads).toHaveLength(0);
+
+    await step.getByTestId('rr-step-toggle').click();
+    await expect(run.getByTestId('rr-step-doc').first()).toBeVisible();
+    await expect(run.getByTestId('rr-step-doc').first()).toContainText('Rendered report');
+    expect(stepReads).toHaveLength(1);
+    expect(stepReads[0].__selectFields).toContain('outputMarkdown');
+  });
+
+  test('a step that produced no report says so instead of spinning', async ({ page }) => {
+    await mount(page, {});
+    const run = page.getByTestId('rr-run').first();
+    await openRun(run);
+    const step = run.getByTestId('rr-step')
+      .filter({ hasText: STEP_WITH_NO_REPORT }).first();
+    await step.getByTestId('rr-step-toggle').click();
+    await expect(run.getByTestId('rr-step-doc-empty').first()).toBeVisible();
+  });
+
+  test('the exception cell carries the output status message on hover', async ({ page }) => {
+    await mount(page, {});
+    const run = page.getByTestId('rr-run').first();
+    await openRun(run);
+    const cell = run.getByTestId('rr-step-exception').first();
+    await expect(cell).toHaveAttribute('title', /exceptions/i);
+  });
+
+  test('the time scale offers the windows an operator actually asks for', async ({ page }) => {
+    await mount(page, {});
+    for (const id of ['24h', '48h', '72h', '5d', '7d', '15d', '30d', '60d', '90d', 'all']) {
+      await expect(page.getByTestId('rr-range-' + id)).toBeVisible();
+    }
+  });
 
   test('opens on the runs view with the newest run already expanded', async ({ page }) => {
     await mount(page);
@@ -571,26 +631,44 @@ test.describe('ztpRunReport', () => {
       .toContainText('fgt-branch-03');
   });
 
-  test('the runs view does not repeat the run-group table under itself', async ({ page }) => {
+  test('neither view repeats a run-group table under itself', async ({ page }) => {
+    // The tail table was a second listing of the run groups, shown under the
+    // flat layouts. Both of those are gone, and so is it -- the run view IS
+    // the run-group listing, and the same table twice on one page reads as a
+    // rendering bug.
     await mount(page);
     await expect(page.getByTestId('rr-group-table')).toHaveCount(0);
-    await page.getByTestId('rr-layout-answer').click();
-    await expect(page.getByTestId('rr-group-table')).toBeVisible();
+    await page.getByTestId('rr-layout-grid').click();
+    await expect(page.getByTestId('rr-group-table')).toHaveCount(0);
   });
 
-  test('CSV: runs exports a row per device per run', async ({ page }) => {
-    await mount(page);
+  async function downloadText(page, testid) {
     const dl = page.waitForEvent('download');
-    await page.getByTestId('rr-csv-runs').click();
-    const file = await dl;
-    const stream = await file.createReadStream();
+    await page.getByTestId(testid).click();
+    const stream = await (await dl).createReadStream();
     let text = '';
     for await (const chunk of stream) text += chunk;
+    return text;
+  }
+
+  test('CSV: devices exports the device view as filtered', async ({ page }) => {
+    // This replaced "CSV: runs", which exported the old run -> device tree.
+    // The device view IS that export's subject now, and it carries the two
+    // columns the row grew: the device's own status and its last run's clock.
+    await mount(page, { layout: 'grid' });
+    const text = await downloadText(page, 'rr-csv-devices');
     const lines = text.trim().split('\r\n');
-    expect(lines[0]).toMatch(/^Run group,Created,Device/);
-    expect(lines).toHaveLength(6);          // 4 devices in one run + 1 in the other + header
-    expect(text).toContain(NEWEST);
+    expect(lines[0]).toMatch(/^Device,Status,Last run group,Run started,Run completed/);
     expect(text).toContain('fgt-branch-02');
+    expect(text).toContain(NEWEST);
+  });
+
+  test('CSV: steps exports the expanded step lists', async ({ page }) => {
+    await mount(page);
+    const text = await downloadText(page, 'rr-csv-run-steps');
+    expect(text.trim().split('\r\n')[0])
+      .toMatch(/^Run group,Device,Step,Step name,Automation action/);
+    expect(text).toContain(NEWEST);
   });
 
   // -------------------------------------------------------------------------
@@ -680,7 +758,11 @@ test.describe('ztpRunReport', () => {
     expect(after.width).toBeCloseTo(box.width, 0);
   });
 
-  test('a device in the open run is prefetched, so the first drill-down is instant', async ({ page }) => {
+  test('no per-device phase query is issued, in either view', async ({ page }) => {
+    // The phase prefetch is retired. It warmed a per-DEVICE step list, which
+    // only the flat layouts ever had: the run view expands straight to its
+    // steps and the device view reuses those same rows. Leaving it running
+    // would be a handful of queries per load for a list nothing can click.
     const phaseReqs = [];
     page.on('request', (req) => {
       if (req.method() !== 'POST') return;
@@ -689,21 +771,16 @@ test.describe('ztpRunReport', () => {
       try { b = JSON.parse(req.postData() || '{}'); } catch (e) { /* ignore */ }
       if ((b.filters || []).some((f) => f.field === 'ztpfDevices.name')) phaseReqs.push(b);
     });
-    // The Runs view has no device level to warm -- it expands straight to the
-    // steps -- so the prefetch lives in the layouts that still drill by
-    // device. Booting into the default layout would only prove that a
-    // deliberately skipped prefetch does not happen.
-    await mount(page, { layout: 'console' });
-    // Warmed before any click, failing device first.
-    await expect.poll(() => phaseReqs.length).toBeGreaterThan(0);
-    expect(phaseReqs[0].filters[0].value).toEqual(['fgt-branch-02']);
+    await mount(page, { prefetchDevices: 9 });
+    await expect(page.getByTestId('rr-run').first()).toBeVisible();
+    expect(phaseReqs).toHaveLength(0);
 
-    const before = phaseReqs.length;
-    await page.getByTestId('rr-layout-groups').click();
-    await page.getByTestId('rr-layout-console').click();
-    // Instant: nothing re-fetched by the round trip, and no spinner drawn.
-    await expect(page.getByTestId('rr-phases-loading')).toHaveCount(0);
-    expect(phaseReqs).toHaveLength(before);
+    await page.getByTestId('rr-layout-grid').click();
+    await page.getByTestId('rr-device').first().getByTestId('rr-device-head').click();
+    await expect(page.getByTestId('rr-device-steps').first()).toBeVisible();
+    // Even the drill-down goes through the per-RUN aggregate, not a per-device
+    // record read.
+    expect(phaseReqs).toHaveLength(0);
   });
 
   // -------------------------------------------------------------------------
@@ -779,8 +856,8 @@ test.describe('ztpRunReport', () => {
     // An empty band above the list is worse than no band, and a chip that
     // selects nothing is worse than an absent chip.
     await mount(page, { range: 'all' });
+    await openFilters(page);
     await expect(page.getByTestId('rr-facet-tag')).toHaveCount(0);
-    await expect(page.getByTestId('rr-tagbar')).toHaveCount(0);
   });
 
   // -------------------------------------------------------------------------

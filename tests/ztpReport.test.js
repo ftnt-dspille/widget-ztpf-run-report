@@ -1216,3 +1216,283 @@ describe("step status resolution", () => {
     expect(c.steps.unknownValues.Superseded).toBe(3);
   });
 });
+
+// ===========================================================================
+// 1.0.19 -- the group's own status, the step's own done flag, and the pivot
+// onto devices. Every fixture below matches a shape read off a live box.
+// ===========================================================================
+
+describe("the time scale reaches the windows an operator actually asks for", () => {
+  test("offers 48h, 72h, 5d, 15d and 60d alongside the originals", () => {
+    expect(R.RANGES.map((r) => r.id))
+      .toEqual(["24h", "48h", "72h", "5d", "7d", "15d", "30d", "60d", "90d", "all"]);
+  });
+
+  test("every range but All time resolves to a real lower bound, in ISO", () => {
+    const now = new Date("2026-09-16T12:00:00Z");
+    // Epoch here is a 500 DriverException from the query API -- the encoding
+    // is load-bearing, not cosmetic.
+    expect(R.rangeStartISO("48h", now)).toBe("2026-09-14T12:00:00Z");
+    expect(R.rangeStartISO("72h", now)).toBe("2026-09-13T12:00:00Z");
+    expect(R.rangeStartISO("5d", now)).toBe("2026-09-11T12:00:00Z");
+    expect(R.rangeStartISO("15d", now)).toBe("2026-09-01T12:00:00Z");
+    expect(R.rangeStartISO("60d", now)).toBe("2026-07-18T12:00:00Z");
+    expect(R.rangeStartISO("all", now)).toBe("");
+  });
+
+  test("each new range is labelled, so no chip renders as All time by accident", () => {
+    ["48h", "72h", "5d", "15d", "60d"].forEach((id) => {
+      expect(R.rangeById(id)).toBeTruthy();
+      expect(R.rangeLabel(id)).not.toBe("All time");
+    });
+  });
+});
+
+describe("a run group's verdict is its OWN status field", () => {
+  // The defect this replaces: a run at 5 of 5 steps, 100% complete, badged
+  // IN PROGRESS because one step's queue row had never been reset. The group
+  // record said "Complete" the whole time and nothing read it.
+  const facts = [{ device: "FG1", action: "Upgrade", status: "Running",
+                   exception: "OK", done: true, steps: 5, seconds: 10 }];
+
+  test("Complete on the group outranks a step that still looks like it is running", () => {
+    const g = { name: "ztpf-1", status: { itemValue: "Complete" },
+                totalSteps: 5, complete: 5, running: false, facts };
+    expect(R.withFacts(g, facts).verdict).toBe("healthy");
+  });
+
+  test("Fail on the group is a failure even with no failed step in the cube", () => {
+    const g = { name: "ztpf-1", status: { itemValue: "Fail" },
+                totalSteps: 5, complete: 5, running: false, facts };
+    expect(R.withFacts(g, facts).verdict).toBe("failed");
+  });
+
+  test("the spelling the box uses is normalised, both ways", () => {
+    // One box says "Canceled", another "Cancelled". A single letter used to
+    // drop a run into pending, and pending reads as still-running.
+    expect(R.groupStatusVerdict("Canceled")).toBe("cancelled");
+    expect(R.groupStatusVerdict("Cancelled")).toBe("cancelled");
+    expect(R.groupStatusVerdict("completed")).toBe("healthy");
+    expect(R.groupStatusVerdict("In Progress")).toBe("running");
+  });
+
+  test("a status no synonym covers is its own state, never progress", () => {
+    expect(R.groupStatusVerdict("Superseded")).toBe("unknown");
+    expect(R.VERDICT.unknown).toBeDefined();
+  });
+
+  test("a group with NO status falls back to the step roll-up", () => {
+    // A run the automation has not stamped yet still has to say something.
+    expect(R.groupStatusVerdict(null)).toBe("");
+    const bad = [{ device: "FG1", status: "Fail", exception: "OK", done: true, steps: 1, seconds: 1 }];
+    const g = { name: "ztpf-1", totalSteps: 1, complete: 0, running: false, facts: bad };
+    expect(R.withFacts(g, bad).verdict).toBe("failed");
+  });
+});
+
+describe("when a run group started and finished", () => {
+  test("finish is start plus the duration the platform reported", () => {
+    expect(R.groupFinishedAt({ createDate: 1000, totalRunningTimeSeconds: 610,
+                               modifyDate: 9999 })).toBe(1610);
+  });
+
+  test("a running group has no finish time at all", () => {
+    // Not `now`: a completion time that advances every time you look at it is
+    // not a completion time.
+    expect(R.groupFinishedAt({ createDate: 1000, ztpfRunning: true,
+                               totalRunningTimeSeconds: 610 })).toBe(0);
+  });
+
+  test("modifyDate backs it when no duration was reported", () => {
+    expect(R.groupFinishedAt({ createDate: 1000, modifyDate: 1500 })).toBe(1500);
+    // -1 is the platform's "still running" sentinel, not a duration.
+    expect(R.groupFinishedAt({ createDate: 1000, totalRunningTimeSeconds: -1,
+                               modifyDate: 1500 })).toBe(1500);
+  });
+});
+
+describe("steps in flight come from stepDone and from nothing else", () => {
+  // The live shape this pins: every one of these steps has finished, and every
+  // one of them still carries queueStatus Running.
+  const facts = [
+    { device: "FG1", action: "A", status: "Complete", exception: "OK", done: true, steps: 40, seconds: 4 },
+    { device: "FG1", action: "A", status: "Running", exception: "OK", done: false, steps: 2, seconds: 1 }
+  ];
+
+  test("a finished step whose queue row was never reset is NOT in flight", () => {
+    const done = [{ device: "FG1", action: "A", status: "Running", exception: "OK",
+                    done: true, steps: 683, seconds: 10 }];
+    const c = R.withFacts({ name: "g", totalSteps: 683, complete: 683, facts: done }, done);
+    expect(c.steps.inFlight).toBe(0);
+    expect(c.steps.done).toBe(683);
+  });
+
+  test("the summary counts only what the platform has not marked done", () => {
+    const c = R.withFacts({ name: "g", totalSteps: 42, complete: 40, facts }, facts);
+    const s = R.runSummary([c]);
+    expect(s.inFlight).toBe(2);
+    expect(s.stepsDone).toBe(40);
+  });
+
+  test("the headline sentence uses that count, not the status roll-up", () => {
+    const done = [{ device: "FG1", action: "A", status: "Running", exception: "OK",
+                    done: true, steps: 5, seconds: 1 }];
+    const c = R.withFacts({ name: "g", status: { itemValue: "Complete" },
+                            totalSteps: 5, complete: 5, facts: done }, done);
+    const s = R.runSummary([c]);
+    expect(s.inFlight).toBe(0);
+    expect(R.runVerdictLine([c], s).text).not.toMatch(/in flight/);
+  });
+});
+
+describe("run groups done vs running, by their own declared counters", () => {
+  const mk = (name, total, complete) => R.withFacts(
+    { name, totalSteps: total, complete, status: { itemValue: "Complete" }, facts: [] }, []);
+
+  test("a run that has reported every step it declared is done", () => {
+    const s = R.runSummary([mk("a", 5, 5), mk("b", 10, 3), mk("c", 8, 8)]);
+    expect(s.runsDone).toBe(2);
+    expect(s.runsInProgress).toBe(1);
+  });
+
+  test("a run that declared no steps is neither, rather than silently done", () => {
+    const s = R.runSummary([mk("a", 0, 0)]);
+    expect(s.runsDone).toBe(0);
+    expect(s.runsInProgress).toBe(0);
+  });
+});
+
+describe("the step list carries what a drill-down needs", () => {
+  const agg = [{
+    uuid: "9b4624e3", device: "fgt-pair-4-primary", stepNumber: 5,
+    step: "Firmware Upgrade Confirmation", action: "Firmware Upgrade Confirmation",
+    status: "Complete", queueStatus: "Running", exception: "OK",
+    message: "No exceptions found.", done: true,
+    startedAt: "2026-09-15 18:35:29", finishedAt: "2026-09-15 18:35:42", secs: 13
+  }];
+
+  test("the outcome wins over the queue state, row by row", () => {
+    expect(R.groupStepRows(agg)[0].status).toBe("Complete");
+  });
+
+  test("the row is keyed by the step's uuid, which is unique across runs", () => {
+    // device/number/name collide when the same playbook runs twice against the
+    // same box, and a colliding track by is an ngRepeat:dupes throw.
+    expect(R.groupStepRows(agg)[0].key).toBe("9b4624e3");
+    const noId = R.groupStepRows([Object.assign({}, agg[0], { uuid: "" })])[0];
+    expect(noId.key).toContain("fgt-pair-4-primary");
+  });
+
+  test("it carries the output status message the exception cell shows on hover", () => {
+    expect(R.groupStepRows(agg)[0].message).toBe("No exceptions found.");
+  });
+
+  test("it carries the record's own done flag", () => {
+    expect(R.groupStepRows(agg)[0].done).toBe(true);
+  });
+
+  test("a formatted UTC aggregate timestamp is converted back to epoch seconds", () => {
+    // `max` over a timestamp column returns "2026-09-15 18:35:42", not the
+    // epoch the record stores -- and Safari rejects that spelling from Date().
+    expect(R.aggStamp("2026-09-15 18:35:42")).toBe(1789497342);
+    expect(R.groupStepRows(agg)[0].finishedAt).toBe(1789497342);
+    expect(R.aggStamp(null)).toBe(0);
+    expect(R.aggStamp("")).toBe(0);
+    expect(R.aggStamp("not a date")).toBe(0);
+    expect(R.aggStamp(1789497342)).toBe(1789497342);
+  });
+});
+
+describe("the device view is a pivot of the filtered runs, not a second read", () => {
+  const facts = [
+    { device: "FG1", action: "Upgrade", status: "Complete", exception: "OK", done: true, steps: 4, seconds: 40 },
+    { device: "FG2", action: "Upgrade", status: "Fail", exception: "Exceptions Found", done: true, steps: 1, seconds: 5 }
+  ];
+  const older = [
+    { device: "FG1", action: "Precheck", status: "Complete", exception: "OK", done: true, steps: 2, seconds: 10 }
+  ];
+  const view = [
+    R.withFacts({ name: "ztpf-200", uuid: "g2", status: { itemValue: "Fail" },
+                  totalSteps: 5, complete: 4, startedAt: 2000, finishedAt: 2600,
+                  createDate: 2000, facts }, facts),
+    R.withFacts({ name: "ztpf-100", uuid: "g1", status: { itemValue: "Complete" },
+                  totalSteps: 2, complete: 2, startedAt: 1000, finishedAt: 1300,
+                  createDate: 1000, facts: older }, older)
+  ];
+  const idx = R.indexDevices([
+    { name: "FG1", uuid: "d1", managementIP: "198.51.100.1", platform: "FortiGate-VM64",
+      status: { itemValue: "Ok" } }
+  ]);
+
+  test("one row per device across the runs on screen", () => {
+    const rows = R.deviceGridRows(view, idx);
+    expect(rows.map((r) => r.name).sort()).toEqual(["FG1", "FG2"]);
+  });
+
+  test("a device's steps are summed across every run in scope", () => {
+    const fg1 = R.deviceGridRows(view, idx).filter((r) => r.name === "FG1")[0];
+    expect(fg1.steps).toBe(6);       // 4 in the newer run, 2 in the older
+    expect(fg1.runs).toBe(2);
+  });
+
+  test("the LAST run is the newest by start time, with its own clock", () => {
+    const fg1 = R.deviceGridRows(view, idx).filter((r) => r.name === "FG1")[0];
+    expect(fg1.lastRun).toBe("ztpf-200");
+    expect(fg1.lastRunStartedAt).toBe(2000);
+    expect(fg1.lastRunFinishedAt).toBe(2600);
+  });
+
+  test("the device's own status field rides along, distinct from its verdict", () => {
+    // The box is fine; the run it was in was not. Collapsing the two would
+    // badge a reachable device green above a list of failed steps.
+    const fg1 = R.deviceGridRows(view, idx).filter((r) => r.name === "FG1")[0];
+    expect(fg1.status).toBe("Ok");
+    expect(fg1.verdict).toBe("healthy");
+    const fg2 = R.deviceGridRows(view, idx).filter((r) => r.name === "FG2")[0];
+    expect(fg2.verdict).toBe("failed");
+  });
+
+  test("a device the record fetch never returned still gets a row", () => {
+    // Dropping it would make the device view's step counts disagree with the
+    // run view's, off the same cube.
+    const fg2 = R.deviceGridRows(view, idx).filter((r) => r.name === "FG2")[0];
+    expect(fg2.orphan).toBe(true);
+    expect(fg2.steps).toBe(1);
+  });
+
+  test("failures sort to the top, because that is what the grid is scanned for", () => {
+    expect(R.deviceGridRows(view, idx)[0].name).toBe("FG2");
+  });
+
+  test("in flight on a device row is the done flag too", () => {
+    const live = [{ device: "FG3", action: "A", status: "Complete", exception: "OK",
+                    done: false, steps: 3, seconds: 1 }];
+    const v = [R.withFacts({ name: "g", totalSteps: 3, complete: 0, createDate: 1, facts: live }, live)];
+    const row = R.deviceGridRows(v, {})[0];
+    expect(row.inFlight).toBe(3);
+    expect(row.verdict).toBe("running");
+  });
+
+  test("narrowing the runs narrows the device view with them", () => {
+    // The whole point of the pivot: one filter, two views, no second source.
+    expect(R.deviceGridRows([view[1]], idx).map((r) => r.name)).toEqual(["FG1"]);
+    expect(R.deviceGridRows([], idx)).toEqual([]);
+  });
+});
+
+describe("a device's step list is the run's, minus the device column", () => {
+  const rows = R.groupStepRows([
+    { uuid: "a", device: "FG1", stepNumber: 2, step: "Two", status: "Complete", done: true },
+    { uuid: "b", device: "FG2", stepNumber: 1, step: "One", status: "Complete", done: true },
+    { uuid: "c", device: "FG1", stepNumber: 1, step: "One", status: "Complete", done: true }
+  ]);
+
+  test("only that device's steps, in execution order", () => {
+    expect(R.deviceStepRows(rows, "FG1").map((r) => r.stepNumber)).toEqual([1, 2]);
+    expect(R.deviceStepRows(rows, "FG2").map((r) => r.uuid)).toEqual(["b"]);
+  });
+
+  test("a device with no steps in the run yields an empty list, not everything", () => {
+    expect(R.deviceStepRows(rows, "FG9")).toEqual([]);
+  });
+});

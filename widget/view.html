@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.18/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.19/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -101,6 +101,10 @@
 .ztp-rr .rr-kpi.good .n { color: var(--rr-ok); }
 .ztp-rr .rr-kpi.clickable { cursor: pointer; }
 .ztp-rr .rr-kpi.clickable:hover { border-color: rgba(42,168,201,.6); }
+/* A tile that IS the active filter has to look like it, or clicking one is a
+   change with no visible result -- the same unseeable-filter state the chip
+   panel refuses to create. */
+.ztp-rr .rr-kpi.clickable.on { border-color: var(--rr-accent); box-shadow: inset 0 0 0 1px var(--rr-accent); }
 /* The KPI strip is SHARED chrome -- it sits above every layout and reads the
    same numbers in all three. It used to shrink to 18px outside the answer
    layout, which made the type jump when you switched views. One size. */
@@ -284,6 +288,19 @@
 .ztp-rr table.rr-steps tr.flagged td { background: rgba(240,166,58,.07); }
 .ztp-rr table.rr-steps .c-n, .ztp-rr table.rr-steps .c-t { width: 1%; white-space: nowrap; text-align: right; }
 .ztp-rr table.rr-steps .c-dev, .ztp-rr table.rr-steps .c-st, .ztp-rr table.rr-steps .c-exc { width: 1%; white-space: nowrap; }
+/* The report-dropdown column. 1% + nowrap is the table idiom for "as narrow
+   as its content"; a fixed width would wander with the font. */
+.ztp-rr table.rr-steps .c-x { width: 1%; white-space: nowrap; padding-right: 0; }
+.ztp-rr .step-caret { background: none; border: 0; padding: 0 2px; cursor: pointer; color: inherit; }
+.ztp-rr table.rr-steps tr.open td { background: rgba(42,168,201,.06); }
+.ztp-rr table.rr-steps tr.step-doc-row td { padding: 0 8px 8px; background: rgba(128,128,128,.05); }
+/* The step's own report. `pre` because it is rendered as TEXT, never as HTML
+   -- see the template. Scrolls in its own box so a long report cannot push
+   the rest of the run off the screen. */
+.ztp-rr .step-doc { margin: 0; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--rr-t-micro); line-height: 1.5; padding: 8px 10px; border-radius: 6px;
+  border: 1px solid var(--rr-line); background: var(--rr-fill); }
 .ztp-rr table.rr-steps .st-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
 /* A cell you can click to filter by it. Styled as text, not as a button:
    a table of forty buttons reads as a toolbar. */
@@ -324,6 +341,22 @@
 .ztp-rr .rr-run.v-healthy { border-left-color: var(--rr-ok); }
 .ztp-rr .rr-run.v-pending { border-left-color: var(--rr-wait); }
 .ztp-rr .rr-run.open { background: transparent; }
+/* The device view reuses the run row's shell so the two layouts read as one
+   page with two pivots rather than as two widgets. */
+.ztp-rr .rr-devrow { border: 1px solid var(--rr-line); border-left: 3px solid var(--rr-wait); border-radius: 8px;
+  margin-bottom: 10px; background: var(--rr-fill); overflow: hidden; }
+.ztp-rr .rr-devrow.v-failed { border-left-color: var(--rr-fail); }
+.ztp-rr .rr-devrow.v-running { border-left-color: var(--rr-run); }
+.ztp-rr .rr-devrow.v-healthy { border-left-color: var(--rr-ok); }
+.ztp-rr .rr-devrow.v-exception { border-left-color: var(--rr-exc); }
+.ztp-rr .rr-devrow.v-pending, .ztp-rr .rr-devrow.v-cancelled, .ztp-rr .rr-devrow.v-unknown { border-left-color: var(--rr-wait); }
+.ztp-rr .rr-devrow.open { background: transparent; }
+/* The device's OWN status, deliberately neutral: it is a fact about the box,
+   not a verdict on the run, and colouring it like one invites reading it as
+   one. */
+.ztp-rr .pill.dev-status { background: rgba(128,128,128,.16); color: inherit; opacity: .8; }
+.ztp-rr .dev-run { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+  font-size: var(--rr-t-micro); }
 
 .ztp-rr .run-head { display: flex; align-items: baseline; gap: 12px; padding: 9px 14px; cursor: pointer; flex-wrap: wrap; }
 .ztp-rr .run-head:hover { background: var(--rr-hover); }
@@ -451,7 +484,7 @@
       </span>
     </h3>
     <div class="rr-actions">
-      <!-- Three READINGS of one fleet, not three widgets. Which one answers
+      <!-- TWO PIVOTS of one filtered cube, not two widgets. Which one answers
            your question depends on the question, so the switch is on the
            surface and not buried in settings; config.layout picks what a
            dashboard opens with. -->
@@ -465,23 +498,23 @@
            `refreshing` would make the button flicker on every tick. -->
       <button class="rr-btn" data-ng-click="refresh()" data-ng-disabled="loading"
               data-testid="rr-refresh">Refresh</button>
-      <button class="rr-btn" data-ng-click="exportDevicesCsv()"
-              data-ng-disabled="loading || !devices.length"
-              data-testid="rr-csv-devices">CSV: devices</button>
-      <button class="rr-btn" data-ng-click="exportFailuresCsv()"
-              data-ng-disabled="loading || !failures.length"
-              data-testid="rr-csv-failures">CSV: failures</button>
-      <button class="rr-btn" data-ng-click="exportGroupDevicesCsv()"
-              data-ng-disabled="loading || !treeView.length"
-              data-testid="rr-csv-runs">CSV: runs</button>
-      <button class="rr-btn" data-ng-if="isLayout('groups')" data-ng-click="exportRunStepsCsv()"
+      <!-- Every export is of what is ON SCREEN, filtered. An export that
+           quietly carried the unfiltered fetch would disagree with the page
+           it was taken from. -->
+      <button class="rr-btn" data-ng-click="exportRunStepsCsv()"
               data-ng-disabled="loading || !runsView.length"
               data-testid="rr-csv-run-steps">CSV: steps</button>
+      <button class="rr-btn" data-ng-click="exportDeviceGridCsv()"
+              data-ng-disabled="loading || !deviceGrid.length"
+              data-testid="rr-csv-devices">CSV: devices</button>
       <button class="rr-btn" data-ng-click="exportRunGroupsCsv()"
               data-ng-disabled="loading || !groups.length"
               data-testid="rr-csv-groups">CSV: run groups</button>
+      <button class="rr-btn" data-ng-click="exportFailuresCsv()"
+              data-ng-disabled="loading || !failures.length"
+              data-testid="rr-csv-failures">CSV: failures</button>
       <button class="rr-btn primary" data-ng-click="exportPdf()"
-              data-ng-disabled="loading || !devices.length"
+              data-ng-disabled="loading || !runsView.length"
               data-testid="rr-pdf">PDF</button>
     </div>
   </div>
@@ -512,25 +545,19 @@
          is about runs, the summary above it is about runs. -->
     <div class="rr-top">
 
-      <div class="rr-headline" data-ng-if="isLayout('groups') ? verdictLine : headline"
-           data-ng-class="'lvl-' + (isLayout('groups') ? verdictLine.level : headline.level)"
+      <div class="rr-headline" data-ng-if="verdictLine"
+           data-ng-class="'lvl-' + verdictLine.level"
            data-testid="rr-headline">
-        <div class="hl-n" data-testid="rr-headline-n">{{ isLayout('groups')
-          ? (summary.failed || summary.exceptions || summary.runs)
-          : (kpi.devicesFailed || kpi.devices) }}</div>
+        <div class="hl-n" data-testid="rr-headline-n">{{ summary.failed || summary.exceptions || summary.runs }}</div>
         <div class="hl-body">
-          <div class="hl-text" data-testid="rr-headline-text">{{ isLayout('groups') ? verdictLine.text : headline.text }}</div>
-          <div class="hl-detail" data-ng-if="isLayout('groups') ? verdictLine.detail : headline.detail">{{
-            isLayout('groups') ? verdictLine.detail : headline.detail }}</div>
-          <div class="hl-cta" data-ng-if="!isLayout('groups') && headline.focus">
-            <button class="rr-btn" data-ng-click="selectDevice(headline.focus); setLayout('console')"
-                    data-testid="rr-headline-cta">Open {{ headline.focus.name }}</button>
-          </div>
+          <div class="hl-text" data-testid="rr-headline-text">{{ verdictLine.text }}</div>
+          <div class="hl-detail" data-ng-if="verdictLine.detail">{{ verdictLine.detail }}</div>
         </div>
       </div>
 
-      <!-- RUNS layout. Every tile here is a sum over the run groups CURRENTLY
-           ON SCREEN -- the same `runsView` the list below renders, folded by
+      <!-- ONE SUMMARY BAND, above the view switch and belonging to neither
+           view. Every tile is a sum over the run groups CURRENTLY ON SCREEN
+           -- the same `runsView` both layouts are folds of, folded by
            ztpReport.runSummary. There is deliberately no second source for
            these numbers to drift from: this widget already shipped a summary
            that described the fetch while the list described the filter, and a
@@ -541,44 +568,55 @@
            axis is steps and actions, which mean the same thing whether the run
            upgraded firmware, diffed a config, or did something added next
            year. -->
-      <div class="rr-kpis" data-ng-if="isLayout('groups')" data-testid="rr-kpis-runs">
+      <div class="rr-kpis" data-testid="rr-kpis-runs">
         <div class="rr-kpi"><div class="n" data-testid="kpi-runs">{{ summary.runs }}</div>
           <div class="l">Run groups</div></div>
+        <!-- Run groups by DECLARED progress: totalStepsComplete against
+             totalSteps, the two counters the run group record keeps itself.
+             A roll-up over step records cannot answer this -- the declared
+             total counts steps that have not produced a record yet. -->
+        <div class="rr-kpi">
+          <div class="n" data-testid="kpi-runs-done">{{ summary.runsDone }}</div>
+          <div class="l">Runs done</div></div>
+        <div class="rr-kpi" data-ng-class="{'rr-warnk': summary.runsInProgress > 0}">
+          <div class="n" data-testid="kpi-runs-inprogress">{{ summary.runsInProgress }}</div>
+          <div class="l">Runs running</div></div>
         <div class="rr-kpi"><div class="n" data-testid="kpi-run-devices">{{ summary.devices }}</div>
           <div class="l">Devices</div></div>
         <div class="rr-kpi"><div class="n" data-testid="kpi-actions">{{ summary.actions }}</div>
           <div class="l">Actions</div></div>
         <div class="rr-kpi"><div class="n" data-testid="kpi-steps">{{ summary.steps }}</div>
           <div class="l">Steps</div></div>
-        <div class="rr-kpi" data-ng-class="{good: summary.percent >= 100}" data-testid="kpi-progress">
+        <!-- CLICKABLE TILES. A tile and the chip it selects must count the
+             same thing or the number lies: "Steps complete" selects
+             status=Complete, which is the value the tile summed. Clicking an
+             already-selected tile clears it, and selecting opens the filter
+             panel -- a filter the user cannot see is the unseeable state this
+             widget refuses to create. -->
+        <div class="rr-kpi clickable" data-ng-class="{good: summary.percent >= 100, on: facetOn('status', 'Complete')}"
+             data-ng-click="filterComplete()"
+             title="Filter to completed steps"
+             data-testid="kpi-progress">
           <div class="n">{{ summary.percent }}%</div><div class="l">Steps complete</div></div>
-        <div class="rr-kpi" data-ng-class="{'rr-alert': summary.failed > 0}" data-testid="kpi-steps-failed">
+        <div class="rr-kpi clickable" data-ng-class="{'rr-alert': summary.failed > 0, on: facetOn('status', 'Fail')}"
+             data-ng-click="filterFailed()"
+             title="Filter to failed steps"
+             data-testid="kpi-steps-failed">
           <div class="n">{{ summary.failed }}</div><div class="l">Steps failed</div></div>
-        <div class="rr-kpi" data-ng-class="{'rr-warnk': summary.exceptions > 0}" data-testid="kpi-exceptions">
+        <div class="rr-kpi clickable" data-ng-class="{'rr-warnk': summary.exceptions > 0, on: facetOn('exception', 'Exceptions Found')}"
+             data-ng-click="filterExceptions()"
+             title="Filter to steps that reported exceptions"
+             data-testid="kpi-exceptions">
           <div class="n">{{ summary.exceptions }}</div><div class="l">Exceptions</div></div>
-        <div class="rr-kpi"><div class="n" data-testid="kpi-running">{{ summary.running + summary.pending }}</div>
-          <div class="l">In flight</div></div>
+        <!-- IN FLIGHT is the stepDone count and nothing else. Summing the
+             status vocabulary here reported hundreds of steps in flight on a
+             fleet where every one of them had finished: their queue rows were
+             never reset, and the queue state is not the outcome. -->
+        <div class="rr-kpi" data-ng-class="{'rr-warnk': summary.inFlight > 0}"
+             title="Steps the platform has not marked done">
+          <div class="n" data-testid="kpi-running">{{ summary.inFlight }}</div>
+          <div class="l">Steps in flight</div></div>
         <div class="rr-kpi"><div class="n">{{ summary.avgRuntime }}</div><div class="l">Avg run time</div></div>
-      </div>
-
-      <!-- Flat layouts: the fleet roll-up, one row per device, latest run. -->
-      <div class="rr-kpis" data-ng-if="!isLayout('groups')">
-        <div class="rr-kpi"><div class="n" data-testid="kpi-devices">{{ kpi.devices }}</div><div class="l">Devices</div></div>
-        <div class="rr-kpi clickable" data-ng-class="{'rr-alert': kpi.devicesFailed > 0}"
-             data-ng-click="toggleVerdict('failed')" data-testid="kpi-devices-failed">
-          <div class="n">{{ kpi.devicesFailed }}</div><div class="l">Failed</div>
-        </div>
-        <div class="rr-kpi clickable" data-ng-click="toggleVerdict('running')" data-testid="kpi-devices-running">
-          <div class="n">{{ kpi.devicesRunning }}</div><div class="l">In progress</div>
-        </div>
-        <div class="rr-kpi clickable" data-ng-click="toggleVerdict('pending')" data-testid="kpi-devices-pending">
-          <div class="n">{{ kpi.devicesPending }}</div><div class="l">Queued</div>
-        </div>
-        <div class="rr-kpi" data-ng-class="{good: kpi.deviceSuccessRate >= 99}" data-testid="kpi-device-rate">
-          <div class="n">{{ kpi.deviceSuccessRate }}%</div><div class="l">Devices complete</div>
-        </div>
-        <div class="rr-kpi"><div class="n">{{ kpi.runGroups }}</div><div class="l">Run groups</div></div>
-        <div class="rr-kpi"><div class="n">{{ kpi.avgRuntime }}</div><div class="l">Avg run time</div></div>
       </div>
     </div>
 
@@ -596,7 +634,7 @@
       <button class="chip rr-rchip" data-ng-repeat="r in RANGES track by r.id"
               data-ng-class="{on: range === r.id}" data-ng-click="setRange(r.id)"
               data-testid="rr-range-{{r.id}}">{{ r.label }}</button>
-      <span class="ts-note" data-ng-if="isLayout('groups')" data-testid="rr-range-note">
+      <span class="ts-note" data-testid="rr-range-note">
         {{ runs.length }} run group{{ runs.length === 1 ? '' : 's' }} in this window<span
           data-ng-if="runGroupsTotal > runs.length"> &middot; {{ runGroupsTotal }} on the box (raise "run-group rows" in settings)</span>
       </span>
@@ -609,7 +647,7 @@
       <!-- The filter panel is the widest thing on this page, so it opens on
            demand. The badge is load-bearing: a shut panel must still say how
            many axes are narrowing the list under it. -->
-      <button class="rr-btn rr-filter-toggle" data-ng-if="isLayout('groups')"
+      <button class="rr-btn rr-filter-toggle"
               data-ng-class="{on: facetsShown || facetTotal()}"
               data-ng-click="toggleFacets()"
               data-ng-attr-title="{{ facetsShown ? 'Hide filters' : 'Show filters' }}"
@@ -621,25 +659,14 @@
           <path d="M1.5 2.5h13L9.5 8.4v4.3l-3 1.8V8.4z" fill="currentColor"></path>
         </svg>Filters<span class="fc-n" data-ng-if="facetTotal()">{{ facetTotal() }}</span>
       </button>
-      <!-- VERDICTS is a scope constant, NOT an inline array literal. An inline literal
-           here builds a NEW array on every digest, ng-repeat sees a changed
-           collection every time, and the digest never settles ($rootScope:infdig
-           -- which presents as a frozen tab, not an error).
-           Device verdicts belong to the flat layouts; the Runs view filters on
-           STEP status and STEP exception status, which are their own facets. -->
-      <button class="chip" data-ng-repeat="v in VERDICTS" data-ng-if="!isLayout('groups')"
-              data-ng-class="{on: verdictActive(v)}" data-ng-click="toggleVerdict(v)"
-              data-testid="rr-chip-{{v}}">
-        <span class="dot" data-ng-style="{background: verdictColor(v)}"></span>{{ verdictLabel(v) }}
-      </button>
       <button class="rr-btn" data-ng-if="anyFilter()" data-ng-click="clearFilters()"
               data-testid="rr-clear">Clear filters</button>
-      <button class="rr-btn" data-ng-if="isLayout('answer')" data-ng-click="expandAll()"
-              data-testid="rr-expand-all">Expand all</button>
       <button class="rr-btn" data-ng-if="isLayout('groups')" data-ng-click="expandAllGroups()"
               data-testid="rr-expand-all-runs">Expand all runs</button>
+      <button class="rr-btn" data-ng-if="isLayout('grid')" data-ng-click="expandAllDevices()"
+              data-testid="rr-expand-all-devices">Expand all devices</button>
       <span class="rr-count" data-ng-if="isLayout('groups')">{{ runsView.length }} of {{ runs.length }} runs shown</span>
-      <span class="rr-count" data-ng-if="!isLayout('groups')">{{ devices.length }} of {{ allDevices.length }} devices</span>
+      <span class="rr-count" data-ng-if="isLayout('grid')">{{ deviceGrid.length }} device{{ deviceGrid.length === 1 ? '' : 's' }} in these runs</span>
     </div>
 
     <!-- ================= THE FACET PANEL =============================
@@ -661,7 +688,7 @@
          active axis at once -- see ztpReport.filterRunGroups for why testing
          the axes independently would keep runs whose step list then comes up
          empty. -->
-    <div class="rr-facets" id="rr-facets-panel" data-ng-if="isLayout('groups') && facetsShown" data-testid="rr-facets">
+    <div class="rr-facets" id="rr-facets-panel" data-ng-if="facetsShown" data-testid="rr-facets">
       <div class="rr-facet" data-ng-repeat="f in FACETS track by f.id"
            data-ng-if="vocab[f.id].length" data-testid="rr-facet-{{f.id}}">
         <span class="fc-label" title="{{ f.hint }}">{{ f.label }}</span>
@@ -685,20 +712,6 @@
       <div class="rr-facet-empty" data-ng-if="!runs.length" data-testid="rr-facets-empty">
         Nothing to filter -- no run group falls inside this time scale.
       </div>
-    </div>
-
-    <!-- TAGS, for the flat layouts. The Runs view has its own Tag facet
-         above, counted the same way; drawing both would be two rows of the
-         same chips disagreeing about which filter they write to. -->
-    <div class="rr-tagbar" data-ng-if="config.showTags && tagVocab.length && !isLayout('groups')"
-         data-testid="rr-tagbar">
-      <span class="tb-label">Tags</span>
-      <button class="tag-chip" data-ng-repeat="t in tagVocab track by t.name"
-              data-ng-class="{on: tagActive(t.name)}" data-ng-click="toggleTag(t.name)"
-              title="{{ t.count }} run{{ t.count === 1 ? '' : 's' }} tagged {{ t.name }}"
-              data-testid="rr-tag-{{t.name}}">{{ t.name }}<span class="tc-n">{{ t.count }}</span></button>
-      <button class="rr-btn" data-ng-if="activeTags().length" data-ng-click="clearTags()"
-              data-testid="rr-tags-clear">Clear tags</button>
     </div>
 
     <!-- ================= RUNS (run group -> steps) ================= -->
@@ -787,6 +800,7 @@
           <table class="rr-steps" data-ng-if="stepStatusOf(g) === 'ok' && stepsFor(g).length"
                  data-testid="rr-steps">
             <thead><tr>
+              <th class="c-x"></th>
               <th class="c-dev">Device</th>
               <th class="c-n">#</th>
               <th class="c-step">Step</th>
@@ -796,9 +810,20 @@
               <th class="c-t">Time</th>
             </tr></thead>
             <tbody>
-              <tr data-ng-repeat="st in stepsFor(g) track by st.key"
-                  data-ng-class="{bad: st.bad, flagged: st.flagged}"
+              <tr data-ng-repeat-start="st in stepsFor(g) track by st.key"
+                  data-ng-class="{bad: st.bad, flagged: st.flagged, open: isStepOpen(st)}"
                   data-testid="rr-step">
+                <!-- The report dropdown. A step with no uuid is not expandable
+                     at all rather than expandable onto a spinner that can
+                     never resolve. -->
+                <td class="c-x">
+                  <button class="rr-caret step-caret" data-ng-if="st.uuid"
+                          data-ng-class="{on: isStepOpen(st)}"
+                          data-ng-click="toggleStep(st, $event)"
+                          data-ng-attr-aria-expanded="{{ !!isStepOpen(st) }}"
+                          title="Show this step's report"
+                          data-testid="rr-step-toggle">&#9656;</button>
+                </td>
                 <td class="c-dev">
                   <!-- Clicking a cell filters by it. Reading a step list and
                        then hunting for the matching chip above is the same
@@ -821,12 +846,40 @@
                     data-ng-class="{on: facetOn('status', st.status)}"
                     data-testid="rr-step-status"
                     title="Filter to {{ st.status }}">{{ st.status }}</button></td>
+                <!-- The platform's own sentence about the output, on hover.
+                     It is a paragraph, so it cannot be a column; and it is
+                     the thing an exception status is asking you to read. -->
                 <td class="c-exc"><button class="cell-filter"
                     data-ng-class="{on: facetOn('exception', st.exception), warn: st.flagged}"
                     data-ng-click="facetToggle('exception', st.exception)"
                     data-testid="rr-step-exception"
-                    title="Filter to {{ st.exception }}">{{ st.exception }}</button></td>
+                    title="{{ st.message || 'No output status message.' }}">{{ st.exception }}</button></td>
                 <td class="c-t mono">{{ st.seconds ? human(st.seconds) : '--' }}</td>
+              </tr>
+              <tr data-ng-repeat-end data-ng-if="isStepOpen(st)" class="step-doc-row"
+                  data-testid="rr-step-doc-row">
+                <td colspan="8">
+                  <div class="ph-state" data-ng-if="stepDocStatus(st) === 'loading'"
+                       data-testid="rr-step-doc-loading">Loading report...</div>
+                  <div class="ph-err" data-ng-if="stepDocStatus(st) === 'error'"
+                       data-testid="rr-step-doc-error">
+                    {{ stepDocMessage(st) }}
+                    <button class="rr-btn" data-ng-click="retryStepDoc(st, $event)"
+                            data-testid="rr-step-doc-retry">Retry</button>
+                  </div>
+                  <!-- An empty report is a real answer and must not look like
+                       a failed fetch. -->
+                  <div class="ph-state" data-ng-if="stepDocStatus(st) === 'empty'"
+                       data-testid="rr-step-doc-empty">This step produced no report.</div>
+                  <!-- Rendered as PRE TEXT, never as HTML. outputMarkdown is
+                       produced by whatever automation the run happened to
+                       carry, and interpolating that into the dashboard's own
+                       DOM would let a step's output script the page it is
+                       being read on. A widget has no business doing that with
+                       a field it did not write. -->
+                  <pre class="step-doc" data-ng-if="stepDocStatus(st) === 'ok'"
+                       data-testid="rr-step-doc">{{ stepDocOf(st) }}</pre>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -871,244 +924,185 @@
       </div>
     </div>
 
-    <!-- ================= ANSWER layout ================= -->
-    <div data-ng-if="isLayout('answer')" data-testid="rr-layout-body-answer">
+    <!-- ================= DEVICE GRID (device -> its steps) ============
+         THE SAME CUBE, PIVOTED. Every row here is folded out of `runsView` --
+         the very run groups the other view is drawing, carrying the very
+         facts that survived the filter panel above. That is what lets one
+         filter serve both: there is no second query for the two views to
+         disagree about.
 
-      <!-- Failing devices first: scanning a fleet listing for red is exactly
-           what this replaces. -->
-      <div data-ng-if="kpi.devicesFailed" data-testid="rr-failed-callout">
-        <div class="section-title">Devices with failures</div>
-        <table>
-          <thead><tr><th>Device</th><th>Run group</th><th>Failed step</th><th>Message</th><th>When</th></tr></thead>
-          <tbody>
-            <tr data-ng-repeat="f in failures track by $index" class="has-fail">
-              <td><b>{{ f.device }}</b></td>
-              <td class="mono">{{ f.group }}</td>
-              <td>#{{ f.stepNumber }} {{ f.name }}</td>
-              <td>{{ f.message || '--' }}</td>
-              <td class="mono">{{ stamp(f.when) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="rr-ok" data-ng-if="!kpi.devicesFailed" data-testid="rr-no-failures">
-        No failed steps in scope. Every device's steps reached a non-failed state.
-      </div>
-
-      <!-- Charts, demoted below the answer they support. -->
-      <div class="rr-charts">
-        <div class="rr-card mix" data-testid="rr-donut">
-          <svg width="180" height="180" viewBox="0 0 180 180" aria-label="Device outcome mix">
-            <g data-ng-repeat="a in verdictDonut.arcs track by $index">
-              <path data-ng-attr-d="{{ a.d }}" data-ng-attr-fill="{{ a.color }}"
-                    data-ng-attr-fill-rule="{{ a.full ? 'evenodd' : undefined }}">
-                <title>{{ a.label }}: {{ a.value }} ({{ a.percent }}%)</title>
-              </path>
-            </g>
-            <text x="90" y="86" text-anchor="middle" class="donut-total" fill="currentColor">{{ verdictDonut.total }}</text>
-            <text x="90" y="102" text-anchor="middle" class="donut-hole" fill="currentColor">devices</text>
-          </svg>
-          <div style="flex:1">
-            <h4>Device outcome</h4>
-            <ul class="rr-legend">
-              <li data-ng-repeat="s in verdictSlices track by s.key">
-                <span class="sw" data-ng-style="{background: s.color}"></span>{{ s.label }}<b>{{ s.value }}</b>
-              </li>
-            </ul>
-          </div>
-        </div>
-
-        <div class="rr-card bars" data-testid="rr-bars">
-          <h4>Per-device progress</h4>
-          <div class="bar-row" data-ng-repeat="b in bars track by b.name">
-            <span class="bar-name" title="{{ b.name }}">{{ b.name }}</span>
-            <span class="bar-track">
-              <span class="bar-seg" data-ng-repeat="s in b.segments track by s.key"
-                    data-ng-style="{width: s.pct + '%', background: s.color}"
-                    title="{{ s.key }}: {{ s.value }}"></span>
-            </span>
-            <span class="bar-tail">
-              {{ b.total }}<span data-ng-if="b.failed" class="f"> / {{ b.failed }}F</span>
-            </span>
-          </div>
-          <div data-ng-if="!bars.length" style="font-size:12px;opacity:.6">No devices match the filter.</div>
-        </div>
-
-        <div class="rr-card trend" data-ng-if="config.showTrend && trend.points.length" data-testid="rr-trend">
-          <h4>Run-group completion (most recent {{ trend.points.length }})</h4>
-          <svg data-ng-attr-width="{{ trend.width }}" data-ng-attr-height="{{ trend.height }}"
-               data-ng-attr-viewBox="0 0 {{ trend.width }} {{ trend.height }}"
-               preserveAspectRatio="none" style="width:100%;height:90px">
-            <path data-ng-attr-d="{{ trend.area }}" fill="rgba(42,168,201,.15)"></path>
-            <polyline data-ng-attr-points="{{ trend.line }}" fill="none" stroke="#2aa8c9" stroke-width="2"></polyline>
-            <circle data-ng-repeat="p in trend.points track by $index" data-ng-attr-cx="{{ p.x }}" data-ng-attr-cy="{{ p.y }}"
-                    r="2.5" data-ng-attr-fill="{{ p.failed ? '#f2555a' : '#2aa8c9' }}">
-              <title>{{ p.name }}: {{ p.percent }}% complete{{ p.failed ? ', ' + p.failed + ' failed' : '' }}</title>
-            </circle>
-          </svg>
-        </div>
-      </div>
-
-      <div class="section-title">All devices</div>
-      <div class="rr-tablewrap scroll">
-      <table data-testid="rr-device-table">
-        <thead>
-          <tr>
-            <th>Device</th><th>Mgmt IP</th><th>Platform</th><th>Firmware</th>
-            <th>Latest run group</th><th>State</th><th class="num">Steps</th><th class="num">Failed</th>
-            <th class="num">Rate</th><th class="num">Time</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr data-ng-repeat-start="d in devices track by d.name" class="dev-row"
-              data-ng-class="{'has-fail': d.failed > 0}" data-ng-click="toggleExpand(d.name)">
-            <td><span class="dev-name">{{ d.name }}</span></td>
-            <td class="mono">{{ d.managementIP || '--' }}</td>
-            <td>{{ d.platform || '--' }}</td>
-            <td class="mono">{{ d.firmware || '--' }}</td>
-            <td class="mono">{{ d.shownGroup || '--' }}</td>
-            <td><span class="pill" data-ng-class="verdictClass(d.verdict)">{{ verdictLabel(d.verdict) }}</span></td>
-            <td class="num">{{ d.total }}</td>
-            <td class="num"><b data-ng-if="d.failed" class="num-fail">{{ d.failed }}</b>
-                <span data-ng-if="!d.failed">0</span></td>
-            <td class="num">{{ d.successRate }}%</td>
-            <td class="num">{{ human(d.seconds) }}</td>
-          </tr>
-          <tr data-ng-repeat-end data-ng-if="expanded[d.name]" class="fail-detail">
-            <td colspan="10">
-              <div data-ng-if="d.failures.length">
-                <table>
-                  <thead><tr><th>Step</th><th>Name</th><th>Trigger</th><th>Message</th><th>When</th></tr></thead>
-                  <tbody>
-                    <tr data-ng-repeat="f in d.failures track by $index">
-                      <td>#{{ f.stepNumber }}</td><td>{{ f.name }}</td><td>{{ f.triggerKey }}</td>
-                      <td>{{ f.message || '--' }}</td><td class="mono">{{ stamp(f.when) }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <div data-ng-if="!d.failures.length" style="font-size:11px;opacity:.7">
-                No failures. {{ d.complete }} complete, {{ d.pending }} pending,
-                {{ d.running_ }} running across {{ d.groupCount }} run group(s).
-                Manager: {{ d.manager || '--' }} &middot; ADOM: {{ d.adom || '--' }} &middot;
-                connection {{ d.connectionStatus || '--' }} &middot; config {{ d.configStatus || '--' }}
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      </div>
-      <div class="rr-state" data-ng-if="!devices.length" data-testid="rr-empty">
-        No devices match the current filter.
-      </div>
-    </div>
-
-    <!-- ================= CONSOLE layout ================= -->
-    <!-- For working a failure rather than spotting one: the fleet stays on
-         screen while you read one device's step timeline. -->
-    <div class="rr-console" data-ng-if="isLayout('console')" data-testid="rr-layout-body-console">
-      <div class="rr-rail" data-testid="rr-rail">
-        <div class="rail-row" data-ng-repeat="d in devices track by d.name"
-             data-ng-class="{on: isSelected(d)}" data-ng-click="selectDevice(d)"
-             data-testid="rr-rail-row">
-          <span class="rail-dot" data-ng-style="{background: verdictColor(d.verdict)}"></span>
-          <span class="rail-name" title="{{ d.name }}">{{ d.name }}</span>
-          <span class="rail-meta">{{ d.failed ? d.failed + 'F' : d.successRate + '%' }}</span>
-        </div>
-        <div class="rr-state" data-ng-if="!devices.length" style="padding:20px 10px">No matches.</div>
-      </div>
-
-      <div class="rr-detail" data-ng-if="selected" data-testid="rr-detail">
-        <h4 class="d-name">{{ selected.name }}
-          <span class="pill" data-ng-class="verdictClass(selected.verdict)">{{ verdictLabel(selected.verdict) }}</span>
-        </h4>
-        <div class="d-sub mono">{{ selected.managementIP || '--' }} &middot; {{ selected.platform || '--' }}
-          &middot; {{ selected.firmware || '--' }}</div>
-
-        <div class="d-facts">
-          <div>Latest run group<b class="mono">{{ selected.shownGroup || '--' }}</b></div>
-          <div>Steps<b>{{ selected.total }}</b></div>
-          <div>Failed<b data-ng-style="{color: selected.failed ? '#f2555a' : 'inherit'}">{{ selected.failed }}</b></div>
-          <div>Run time<b>{{ human(selected.seconds) }}</b></div>
-          <div>Manager<b>{{ selected.manager || '--' }}</b></div>
-          <div>ADOM<b>{{ selected.adom || '--' }}</b></div>
-        </div>
-
-        <div class="section-title" style="margin-top:4px">Failed steps</div>
-        <ul class="tl" data-ng-if="selected.failures.length" data-testid="rr-detail-timeline">
-          <li data-ng-repeat="f in selected.failures track by $index">
-            <span class="tl-dot" style="background:#f2555a"></span>
-            <span class="tl-body">
-              <b>#{{ f.stepNumber }} {{ f.name }}</b>
-              <span style="opacity:.6"> &middot; {{ f.triggerKey }}</span>
-              <div class="tl-msg" data-ng-if="f.message">{{ f.message }}</div>
-              <div class="mono" style="opacity:.55">{{ stamp(f.when) }}</div>
-            </span>
-          </li>
-        </ul>
-        <div data-ng-if="!selected.failures.length" style="font-size:12px;opacity:.7">
-          No failed steps. {{ selected.complete }} complete, {{ selected.running_ }} running,
-          {{ selected.pending }} queued across {{ selected.groupCount }} run group(s).
-        </div>
-      </div>
-      <div class="rr-detail rr-state" data-ng-if="!selected" data-testid="rr-detail-empty">
-        Select a device to see its steps.
-      </div>
-    </div>
-
-    <!-- ================= GRID layout ================= -->
-    <!-- The whole fleet at once, one card per device, no drill-down needed to
-         see which ones are moving. The ribbon is that device's steps in order. -->
+         The Answer and Console layouts used to live here. Both were flat
+         FLEET readings that counted each device once in its latest run, while
+         the filters, the summary and the run list all count device-runs
+         inside the selected window. Two different questions on one screen is
+         how a "0 failed" tile came to sit above a list with two failures in
+         it, and no amount of labelling fixes that -- only deleting one of the
+         two questions does. -->
     <div data-ng-if="isLayout('grid')" data-testid="rr-layout-body-grid">
-      <div class="rr-grid">
-        <div class="dev-card" data-ng-repeat="d in devices track by d.name"
-             data-ng-class="'v-' + d.verdict" data-ng-click="selectDevice(d); setLayout('console')"
-             data-testid="rr-dev-card">
-          <div class="c-name">{{ d.name }}</div>
-          <div class="c-sub mono">{{ d.managementIP || '--' }} &middot; {{ d.platform || '--' }}</div>
-          <div class="c-ribbon" title="{{ d.total }} steps">
-            <i data-ng-repeat="s in d.ribbon track by $index" data-ng-style="{background: s}"></i>
+
+      <div class="rr-devrow" data-ng-repeat="d in deviceGrid track by d.name"
+           data-ng-class="['v-' + d.verdict, {open: isDeviceRowOpen(d)}]"
+           data-testid="rr-device">
+
+        <!-- LEVEL 1: the device -->
+        <div class="run-head" data-ng-click="toggleDeviceRow(d)" data-testid="rr-device-head">
+          <span class="rr-caret" data-ng-class="{on: isDeviceRowOpen(d)}">&#9656;</span>
+          <span class="run-id">
+            <span class="run-name" data-testid="rr-device-name">{{ d.name }}</span>
+            <span class="run-when mono">{{ d.managementIP || '--' }}<span
+              data-ng-if="d.platform"> &middot; {{ d.platform }}</span></span>
+          </span>
+
+          <!-- The DEVICE's own status picklist -- a fact about the box, not
+               about the run. Kept distinct from the verdict beside it, which
+               is about how its steps went: a reachable device can sit at Ok
+               above a run that failed outright. -->
+          <span class="pill dev-status" data-ng-if="d.status"
+                title="Device status on the device record"
+                data-testid="rr-device-status">{{ d.status }}</span>
+          <span class="pill" data-ng-class="verdictClass(d.verdict)"
+                title="How this device's steps went in the runs on screen"
+                data-testid="rr-device-verdict">{{ verdictLabel(d.verdict) }}</span>
+
+          <span class="run-bar" data-testid="rr-device-bar"
+                title="{{ d.complete }} complete, {{ d.failed }} failed, {{ d.inFlight }} in flight of {{ d.steps }} steps">
+            <span class="bar-seg" data-ng-repeat="b in d.bar track by b.key"
+                  data-ng-style="{width: b.pct + '%', background: b.color}"></span>
+          </span>
+
+          <span class="run-nums">
+            <b data-testid="rr-device-stepcount">{{ d.steps }}</b><span class="dim"> steps</span>
+            <span class="dim" data-ng-if="d.runs > 1">&middot; {{ d.runs }} runs</span>
+            <b class="num-fail" data-ng-if="d.failed">&middot; {{ d.failed }} failed</b>
+            <b class="num-warn" data-ng-if="d.exceptions">&middot; {{ d.exceptions }} exc</b>
+            <b class="num-warn" data-ng-if="d.inFlight">&middot; {{ d.inFlight }} in flight</b>
+          </span>
+
+          <!-- The LAST run group this device took part in, and its clock.
+               The run group carries no completion timestamp of its own, so
+               the finish is its start plus the duration the platform
+               reported -- and a run still going shows no finish at all
+               rather than a time that advances every time you look. -->
+          <span class="dev-run" data-ng-click="$event.stopPropagation()"
+                data-testid="rr-device-lastrun">
+            <button class="cell-filter run-name mono"
+                    data-ng-class="{on: facetOn('group', d.lastRun)}"
+                    data-ng-click="facetToggle('group', d.lastRun)"
+                    data-testid="rr-device-run-chip"
+                    title="Filter to run group {{ d.lastRun }}">{{ d.lastRun }}</button>
+            <span class="dim" data-testid="rr-device-run-started">{{ stamp(d.lastRunStartedAt) }}</span>
+            <span class="dim">&rarr;</span>
+            <span class="dim" data-testid="rr-device-run-finished">{{ d.lastRunFinishedAt ? stamp(d.lastRunFinishedAt) : 'running' }}</span>
+          </span>
+
+          <a class="rr-link" data-ng-if="deviceUrl(d)" data-ng-href="{{ deviceUrl(d) }}"
+             data-ng-click="openRecord(deviceUrl(d), $event)"
+             title="Open this device record"
+             data-testid="rr-device-link">Open device &#8599;</a>
+        </div>
+
+        <!-- LEVEL 2: the steps of that last run, for this device.
+             IDENTICAL to the run view's table, minus the device column --
+             the row you opened already names the device, and repeating it
+             down every line is noise. The markup is duplicated rather than
+             shared through an ng-include: the include would need the row
+             object passed through ng-init, which captures once and then goes
+             stale on the next rebuild, silently rendering a device's steps
+             under a different device. -->
+        <div class="run-body" data-ng-if="isDeviceRowOpen(d)" data-testid="rr-device-body">
+          <div class="ph-state" data-ng-if="deviceStepState(d) === 'loading'"
+               data-testid="rr-device-steps-loading">Loading steps...</div>
+          <div class="ph-err" data-ng-if="deviceStepState(d) === 'error'"
+               data-testid="rr-device-steps-error">
+            {{ deviceStepError(d) }}
+            <button class="rr-btn" data-ng-click="retryDeviceSteps(d)"
+                    data-testid="rr-device-steps-retry">Retry</button>
           </div>
-          <div class="c-foot">
-            <span class="pill" data-ng-class="verdictClass(d.verdict)">{{ verdictLabel(d.verdict) }}</span>
-            <span style="opacity:.65">{{ d.complete }}/{{ d.total }} steps &middot; {{ human(d.seconds) }}</span>
-          </div>
-          <div class="c-fail" data-ng-if="d.failures.length">
-            Stopped at #{{ d.failures[0].stepNumber }} {{ d.failures[0].name }}
+
+          <table class="rr-steps" data-ng-if="deviceStepState(d) === 'ok' && deviceStepsFor(d).length"
+                 data-testid="rr-device-steps">
+            <thead><tr>
+              <th class="c-x"></th>
+              <th class="c-n">#</th>
+              <th class="c-step">Step</th>
+              <th class="c-act">Automation action</th>
+              <th class="c-st">Status</th>
+              <th class="c-exc">Exception</th>
+              <th class="c-t">Time</th>
+            </tr></thead>
+            <tbody>
+              <tr data-ng-repeat-start="st in deviceStepsFor(d) track by st.key"
+                  data-ng-class="{bad: st.bad, flagged: st.flagged, open: isStepOpen(st)}"
+                  data-testid="rr-device-step">
+                <td class="c-x">
+                  <button class="rr-caret step-caret" data-ng-if="st.uuid"
+                          data-ng-class="{on: isStepOpen(st)}"
+                          data-ng-click="toggleStep(st, $event)"
+                          data-ng-attr-aria-expanded="{{ !!isStepOpen(st) }}"
+                          title="Show this step's report"
+                          data-testid="rr-device-step-toggle">&#9656;</button>
+                </td>
+                <td class="c-n mono">{{ st.stepNumber }}</td>
+                <td class="c-step">{{ st.name }}</td>
+                <td class="c-act">
+                  <button class="cell-filter" data-ng-click="facetToggle('action', st.action)"
+                          data-ng-class="{on: facetOn('action', st.action)}"
+                          data-testid="rr-device-step-action"
+                          title="Filter to {{ st.action }}">{{ st.action }}</button>
+                </td>
+                <td class="c-st"><span class="st-dot" data-ng-style="{background: st.color}"></span><button
+                    class="cell-filter" data-ng-click="facetToggle('status', st.status)"
+                    data-ng-class="{on: facetOn('status', st.status)}"
+                    data-testid="rr-device-step-status"
+                    title="Filter to {{ st.status }}">{{ st.status }}</button></td>
+                <td class="c-exc"><button class="cell-filter"
+                    data-ng-class="{on: facetOn('exception', st.exception), warn: st.flagged}"
+                    data-ng-click="facetToggle('exception', st.exception)"
+                    data-testid="rr-device-step-exception"
+                    title="{{ st.message || 'No output status message.' }}">{{ st.exception }}</button></td>
+                <td class="c-t mono">{{ st.seconds ? human(st.seconds) : '--' }}</td>
+              </tr>
+              <tr data-ng-repeat-end data-ng-if="isStepOpen(st)" class="step-doc-row"
+                  data-testid="rr-device-step-doc-row">
+                <td colspan="7">
+                  <div class="ph-state" data-ng-if="stepDocStatus(st) === 'loading'">Loading report...</div>
+                  <div class="ph-err" data-ng-if="stepDocStatus(st) === 'error'">
+                    {{ stepDocMessage(st) }}
+                    <button class="rr-btn" data-ng-click="retryStepDoc(st, $event)"
+                            data-testid="rr-device-step-doc-retry">Retry</button>
+                  </div>
+                  <div class="ph-state" data-ng-if="stepDocStatus(st) === 'empty'">This step produced no report.</div>
+                  <pre class="step-doc" data-ng-if="stepDocStatus(st) === 'ok'"
+                       data-testid="rr-device-step-doc">{{ stepDocOf(st) }}</pre>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="ph-state" data-ng-if="deviceStepState(d) === 'ok' && !deviceStepsFor(d).length"
+               data-testid="rr-device-steps-empty">
+            No step of this device's last run matches the current filters.
           </div>
         </div>
       </div>
-      <div class="rr-state" data-ng-if="!devices.length" data-testid="rr-grid-empty">
-        No devices match the current filter.
-      </div>
-    </div>
 
-    <!-- Run groups: shared tail. Suppressed under the RUNS layout, which is
-         already a run-group listing -- the same table twice on one page reads
-         as a rendering bug. -->
-    <div data-ng-if="config.showRunGroups && groups.length && !isLayout('groups')">
-      <div class="section-title">Recent run groups</div>
-      <div class="rr-tablewrap scroll">
-      <table data-testid="rr-group-table">
-        <thead>
-          <tr><th>Run group</th><th>Created</th><th class="num">Devices</th><th class="num">Steps</th>
-              <th class="num">Complete</th><th class="num">Failed</th><th class="num">Runtime</th><th>State</th></tr>
-        </thead>
-        <tbody>
-          <tr data-ng-repeat="g in groups track by g.name" data-ng-class="{'has-fail': g.failed > 0}">
-            <td class="mono">{{ g.name }}</td>
-            <td class="mono">{{ stamp(g.createDate) }}</td>
-            <td class="num">{{ g.totalDevices }}</td>
-            <td class="num">{{ g.totalSteps }}</td>
-            <td class="num">{{ g.percent }}%</td>
-            <td class="num"><b data-ng-if="g.failed" class="num-fail">{{ g.failed }}</b>
-                <span data-ng-if="!g.failed">0</span></td>
-            <td class="num">{{ g.runtime || '--' }}</td>
-            <td><span class="pill" data-ng-class="g.running ? 'verdict-running' : 'verdict-healthy'">
-              {{ g.running ? 'running' : 'done' }}</span></td>
-          </tr>
-        </tbody>
-      </table>
+      <div class="rr-state" data-ng-if="!deviceGrid.length" data-testid="rr-grid-empty">
+        <div data-ng-if="!runs.length">
+          No runs in the last {{ rangeLabel() }}, so no device has any steps to show.
+          <div class="rr-state-cta" data-ng-if="range !== 'all'">
+            <button class="rr-btn" data-ng-click="setRange('30d')"
+                    data-testid="rr-grid-widen-30">Try 30 days</button>
+            <button class="rr-btn" data-ng-click="setRange('all')"
+                    data-testid="rr-grid-widen-all">Show all time</button>
+          </div>
+        </div>
+        <div data-ng-if="runs.length">
+          No device in the last {{ rangeLabel() }} matches the current filters.
+          <div class="rr-state-cta">
+            <button class="rr-btn" data-ng-click="clearFilters()"
+                    data-testid="rr-grid-clear">Clear filters</button>
+          </div>
+        </div>
       </div>
     </div>
 

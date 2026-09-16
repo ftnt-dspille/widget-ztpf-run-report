@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1018DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1019DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1018DevCtrl", ztpRunReport1018DevCtrl);
+    .controller("ztpRunReport1019DevCtrl", ztpRunReport1019DevCtrl);
 
-  ztpRunReport1018DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
+  ztpRunReport1019DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q"];
 
-  function ztpRunReport1018DevCtrl($scope, config, $http, $window, $timeout, $q) {
+  function ztpRunReport1019DevCtrl($scope, config, $http, $window, $timeout, $q) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -56,24 +56,36 @@
       showTags: true
     }, config || {});
 
-    // Three ways to read the same fleet, not three widgets. The dashboard pins
-    // one via config; the analyst can flip live without opening settings,
-    // because which view answers your question depends on the question.
+    // TWO FOLDS OF ONE CUBE, not two widgets and not four.
+    //
+    // The filter panel and the summary band sit ABOVE this switch and belong
+    // to neither view: a chip narrows the fact cube once, and each layout is
+    // a different pivot of the same narrowed cube. That is what lets the two
+    // agree by construction -- the device view is built from `runsView`, the
+    // very rows the run view is drawing, so there is no second source for the
+    // two to drift apart.
+    //
+    // The Answer and Console layouts are gone. Both were flat FLEET readings
+    // that counted each device once in its latest run, while everything else
+    // on the page counts device-runs inside the filtered window -- two
+    // different questions stacked on one screen, which is exactly how a KPI
+    // tile came to read "0 failed" above a list with two failures in it.
     $scope.LAYOUTS = [
-      { id: "groups",  label: "Runs",    hint: "Run group -> devices -> phases" },
-      { id: "answer",  label: "Answer",  hint: "Lead with what needs attention" },
-      { id: "console", label: "Console", hint: "Fleet rail + per-device detail" },
-      { id: "grid",    label: "Grid",    hint: "One card per device" }
+      { id: "groups", label: "RunGroups",   hint: "Run group -> its steps" },
+      { id: "grid",   label: "Device Grid", hint: "Device -> the steps of its last run" }
     ];
-    var LAYOUT_IDS = ["groups", "answer", "console", "grid"];
+    var LAYOUT_IDS = ["groups", "grid"];
     // Runs is the default because a ZTP device is almost never interesting on
     // its own: it was dispatched as part of a batch, and "did MY run work" is
     // the question. The flat layouts stay for fleet-wide sweeps.
     $scope.layout = LAYOUT_IDS.indexOf($scope.config.layout) >= 0
       ? $scope.config.layout : "groups";
     $scope.setLayout = function (id) {
+      if (LAYOUT_IDS.indexOf(id) < 0) return;
       $scope.layout = id;
-      if (id === "console" && !$scope.selected) selectDefault();
+      // Switching to the device view needs the step rows its drill-downs are
+      // built from. They are cached per run, so this is a no-op once warm.
+      if (id === "grid") loadDeviceGridSteps();
       snapshot();
     };
     $scope.isLayout = function (id) { return $scope.layout === id; };
@@ -163,6 +175,21 @@
     $scope.stepState = {};           // run name -> "loading" | "error" | "ok"
     $scope.stepError = {};           // run name -> message
 
+    // ---- device view state ------------------------------------------------
+    // Rebuilt from runsView on every filter pass, so it is a pivot of the
+    // rows on screen rather than a second reading of the box.
+    $scope.deviceGrid = [];
+    $scope.openDeviceRow = {};       // device name -> bool
+    $scope.deviceStepIndex = {};     // device name -> its filtered step rows
+
+    // ---- step drill-down state --------------------------------------------
+    // The step's rendered report (outputMarkdown), fetched per step on expand.
+    // Keyed by the step's uuid, which is the only thing unique across runs.
+    $scope.openStep = {};            // step uuid -> bool
+    $scope.stepDoc = {};             // step uuid -> markdown text
+    $scope.stepDocState = {};        // step uuid -> "loading" | "error" | "ok" | "empty"
+    $scope.stepDocError = {};        // step uuid -> message
+
     // ---- surviving a dashboard refresh -----------------------------------
     /** The FortiSOAR dashboard has an auto-refresh of its own
      *  (`config.refreshInterval`, in minutes), and it does not ask the widget
@@ -201,14 +228,16 @@
     // The rendered state, and the UI state that makes it feel continuous. The
     // phase CACHE rides along too -- an open run that had to re-fetch its
     // steps after every remount was the second-order flash.
-    var SNAPSHOT_KEYS = ["tree", "groups", "allDevices", "devices", "treeView",
+    var SNAPSHOT_KEYS = ["tree", "groups", "allDevices", "allDeviceRecords", "devices", "treeView",
       "kpi", "runKpi", "headline", "runHeadline", "verdictSlices", "verdictDonut",
       "statusSlices", "statusDonut", "trend", "failures", "runGroupsTotal",
       "tagVocab", "truncated", "generatedAt", "selected",
       "openGroup", "openDevice", "phases", "phaseState", "phaseError",
       "verdictFilter", "tagFilter", "filter", "range",
       "facet", "vocab", "facetOpen", "facetsShown", "runs", "runsView", "summary",
-      "verdictLine", "stepRows", "stepState", "stepError"];
+      "verdictLine", "stepRows", "stepState", "stepError",
+      "deviceGrid", "openDeviceRow", "deviceStepIndex", "layout",
+      "openStep", "stepDoc", "stepDocState"];
 
     function snapshot() {
       var box = { at: Date.now(), data: {} };
@@ -267,11 +296,16 @@
     // strings), which is why tags are read here rather than through a second
     // query against the tags module.
     var DEVICE_FIELDS = ["name", "managementIP", "platform", "firmware", "adom",
-      "connectionStatus", "configStatus", "ztpfRunning", "ztpfArtifacts",
+      "status", "connectionStatus", "configStatus", "ztpfRunning", "ztpfArtifacts",
       "ztpfManagers", "recordTags", "uuid"];
+    // `status` is the run group's OWN outcome, and it is now what the row's
+    // verdict says -- see ztpReport.groupStatusVerdict. `modifyDate` backs the
+    // completion stamp for a group the platform reported no duration for.
+    // (`totalStepsCompletePercent` is absent on some boxes; nothing reads it
+    // directly -- the bar computes its own percentage.)
     var GROUP_FIELDS = ["name", "totalDevices", "totalSteps", "totalStepsComplete",
       "totalStepsCompletePercent", "totalRunningTime", "totalRunningTimeSeconds",
-      "ztpfRunning", "recordTags", "createDate", "uuid"];
+      "status", "ztpfRunning", "recordTags", "createDate", "modifyDate", "uuid"];
 
     // Without an explicit $limit the platform serves a default page of 30. The
     // graph widget shipped that bug: a device on its second run returned a
@@ -317,6 +351,10 @@
       { operator: "groupby", field: "status.itemValue", alias: "status" },
       { operator: "groupby", field: "queueStatus.itemValue", alias: "queueStatus" },
       { operator: "groupby", field: "outputStatus.itemValue", alias: "exception" },
+      // The record's own finished flag. "Steps in flight" is a sum over THIS
+      // and not over the status vocabulary, which reports finished steps as
+      // Running whenever their queue row was never reset.
+      { operator: "groupby", field: "stepDone", alias: "done" },
       { operator: "sum", field: "stepTimeSeconds", alias: "secs" },
       { operator: "countdistinct", field: "*", alias: "n" }
     ];
@@ -328,7 +366,20 @@
      *  `in`, never `eq`: `eq` on a relation is SILENTLY IGNORED by this
      *  endpoint, and a filter that is ignored does not return nothing, it
      *  returns the whole table. */
+    // Grouping by `uuid` makes every row exactly ONE step, which is what the
+    // list renders -- and it is the only unique key available: the same device
+    // running the same numbered step in two runs collides on every other
+    // column, and a colliding `track by` is an ngRepeat:dupes throw.
+    //
+    // `outputStatusMessage` rides along because it is a short sentence and the
+    // exception cell shows it on hover. `outputMarkdown` does NOT: it is a
+    // whole rendered report per step, and a run of forty would be most of a
+    // megabyte for text nobody has opened. It is fetched per step, on expand.
+    //
+    // A `max` over a timestamp column returns a FORMATTED UTC STRING, not the
+    // epoch the record stores -- R.aggStamp converts it back.
     var GROUP_STEP_AGGREGATES = [
+      { operator: "groupby", field: "uuid", alias: "uuid" },
       { operator: "groupby", field: "ztpfDevices.name", alias: "device" },
       { operator: "groupby", field: "stepNumber", alias: "stepNumber" },
       { operator: "groupby", field: "name", alias: "step" },
@@ -336,6 +387,10 @@
       { operator: "groupby", field: "status.itemValue", alias: "status" },
       { operator: "groupby", field: "queueStatus.itemValue", alias: "queueStatus" },
       { operator: "groupby", field: "outputStatus.itemValue", alias: "exception" },
+      { operator: "groupby", field: "outputStatusMessage", alias: "message" },
+      { operator: "groupby", field: "stepDone", alias: "done" },
+      { operator: "max", field: "stepStartTimestamp", alias: "startedAt" },
+      { operator: "max", field: "stepStopTimestamp", alias: "finishedAt" },
       { operator: "sum", field: "stepTimeSeconds", alias: "secs" }
     ];
 
@@ -432,6 +487,72 @@
     $scope.stepsFor = function (g) { return (g && g.stepRows) || NO_STEPS; };
     $scope.stepStatusOf = function (g) { return $scope.stepState[g && g.name]; };
     $scope.stepMessage = function (g) { return $scope.stepError[g && g.name]; };
+
+    // ---- one step's rendered report --------------------------------------
+    /** `outputMarkdown` is the report a step produced -- the thing an operator
+     *  opens a step to read. It is fetched ONE STEP AT A TIME, on expand.
+     *
+     *  It cannot ride along with the run's step list: it is a full rendered
+     *  document per step, so a forty-step run would carry most of a megabyte
+     *  of text that nobody has opened. That is the same mistake the
+     *  unprojected step fetch made at 14 MB, one field down.
+     */
+    function fetchStepDoc(uuid) {
+      var url = "/api/query/" + STEP_MODULE + "?$limit=1";
+      var body = {
+        logic: "AND",
+        filters: [{ field: "uuid", operator: "eq", value: uuid }],
+        __selectFields: ["uuid", "outputMarkdown", "outputStatusMessage"]
+      };
+      return $http.post(url, body).then(function (resp) {
+        var d = (resp && resp.data) || {};
+        var m = d["hydra:member"] || (angular.isArray(d) ? d : []);
+        return m.length ? m[0] : null;
+      });
+    }
+
+    function loadStepDoc(step) {
+      var id = step && step.uuid;
+      if (!id) return;
+      if ($scope.stepDocState[id] === "loading") return;
+      if ($scope.stepDocState[id] === "ok" || $scope.stepDocState[id] === "empty") return;
+      $scope.stepDocState[id] = "loading";
+      $scope.stepDocError[id] = "";
+      fetchStepDoc(id).then(function (rec) {
+        var text = (rec && rec.outputMarkdown) || "";
+        $scope.stepDoc[id] = text;
+        // An empty report is a real answer -- plenty of steps produce none --
+        // and it has to read differently from a failed fetch. A spinner that
+        // resolves to nothing at all is indistinguishable from a broken one.
+        $scope.stepDocState[id] = text ? "ok" : "empty";
+        snapshot();
+      }).catch(function (err) {
+        $scope.stepDocState[id] = "error";
+        $scope.stepDocError[id] = describe(err);
+      });
+    }
+    $scope.loadStepDoc = loadStepDoc;
+
+    $scope.isStepOpen = function (s) { return !!(s && $scope.openStep[s.uuid]); };
+    /** Expand one step to its report. Steps with no uuid -- a row the
+     *  aggregate returned without one -- are not expandable at all rather
+     *  than expandable onto a permanent spinner. */
+    $scope.toggleStep = function (s, $event) {
+      if ($event) $event.stopPropagation();
+      if (!s || !s.uuid) return;
+      $scope.openStep[s.uuid] = !$scope.openStep[s.uuid];
+      if ($scope.openStep[s.uuid]) loadStepDoc(s);
+      snapshot();
+    };
+    $scope.stepDocOf = function (s) { return $scope.stepDoc[s && s.uuid] || ""; };
+    $scope.stepDocStatus = function (s) { return $scope.stepDocState[s && s.uuid]; };
+    $scope.stepDocMessage = function (s) { return $scope.stepDocError[s && s.uuid]; };
+    $scope.retryStepDoc = function (s, $event) {
+      if ($event) $event.stopPropagation();
+      if (!s || !s.uuid) return;
+      $scope.stepDocState[s.uuid] = null;
+      loadStepDoc(s);
+    };
 
     function fetchPhases(deviceName, groupName) {
       var url = "/api/query/" + STEP_MODULE + "?$limit=500";
@@ -534,6 +655,10 @@
       var groupRows = R.runGroupRowsFromAggregate(res.groups, res.stepAgg, res.failures, 0);
 
       $scope.allDevices = devRows;
+      // The RAW device records, kept because the device grid needs identity
+      // columns the fact cube cannot carry -- the device's own status
+      // picklist above all.
+      $scope.allDeviceRecords = res.devices || [];
       $scope.groups = groupRows.slice(0, Number($scope.config.runGroupLimit) || 25);
       // The hierarchy is a RESHAPE of the same aggregate, not a second fetch --
       // the cube is already grouped by {device, group, status}. See
@@ -636,10 +761,11 @@
     function prefetchPhases() {
       var budget = Number($scope.config.prefetchDevices);
       if (!isFinite(budget) || budget <= 0) return;
-      // The Runs layout no longer HAS a device level -- a run expands straight
-      // to its steps, in one aggregate. Warming per-device phase lists nobody
-      // can click would be a handful of queries per load for nothing.
-      if ($scope.isLayout("groups")) return;
+      // NEITHER remaining layout has a per-device phase list any more: the run
+      // view expands straight to its steps, and the device view reuses those
+      // same rows. Warming a list nothing can click would be a handful of
+      // queries per load for nothing.
+      return;
       var open = [], running = [], rest = [];
       ($scope.treeView || []).forEach(function (g) {
         if (!$scope.openGroup[g.name]) return;   // only what is on screen
@@ -699,6 +825,29 @@
         g.stepRows = R.filterStepRows(all, $scope.facet, $scope.filter.q);
         g.stepsHidden = all.length - g.stepRows.length;
       });
+      // THE DEVICE VIEW IS A PIVOT OF THE SAME ROWS. Built from runsView, so
+      // one filter panel serves both layouts and the two can never disagree
+      // about what is in scope -- see ztpReport.deviceGridRows.
+      $scope.deviceGrid = R.deviceGridRows($scope.runsView, R.indexDevices($scope.allDeviceRecords || []));
+      // PRECOMPUTED, same as the run rows above and for the same reason: a
+      // template that calls a filtering function from inside an ng-repeat
+      // rebuilds that list on every digest. It settles only because the rows
+      // are the same objects each time -- one map() in the wrong place and it
+      // is $rootScope:infdig, which presents as a page that renders its text
+      // but silently stops applying ng-class.
+      //
+      // Keyed by device NAME, not hung off the row object. Every rebuild
+      // produces fresh rows, so anything a caller holds a reference to goes
+      // stale the moment a filter or a refresh runs -- the same rule
+      // openGroup, phases and stepRows all already follow.
+      var stepIndex = {};
+      $scope.deviceGrid.forEach(function (d) {
+        var all = d.lastRun && $scope.stepRows[d.lastRun];
+        if (!all) return;
+        stepIndex[d.name] =
+          R.deviceStepRows(R.filterStepRows(all, $scope.facet, $scope.filter.q), d.name);
+      });
+      $scope.deviceStepIndex = stepIndex;
       snapshot();
       // Searching is itself a drill-down: if the filter narrowed the tree to a
       // handful of runs, open them rather than making the user click again.
@@ -760,6 +909,85 @@
       var m = (g && g.steps && g.steps.unknownValues) || {};
       return Object.keys(m).sort().join(", ") || "none";
     };
+    // ---- the device view ---------------------------------------------------
+    /** A device row expands to the steps of its LAST run -- the same rows the
+     *  run view draws, filtered by the same chips, minus the device column
+     *  (the row you opened already names the device).
+     *
+     *  Those rows come from the per-run step cache, so opening a device whose
+     *  run is already expanded upstairs costs nothing at all. */
+    $scope.isDeviceRowOpen = function (d) { return !!(d && $scope.openDeviceRow[d.name]); };
+    $scope.toggleDeviceRow = function (d) {
+      if (!d) return;
+      $scope.openDeviceRow[d.name] = !$scope.openDeviceRow[d.name];
+      if ($scope.openDeviceRow[d.name] && d.lastRun) {
+        loadGroupSteps({ name: d.lastRun });
+      }
+      snapshot();
+    };
+    // ONE shared empty array, never a fresh `[]` -- see NO_PHASES below for
+    // what a new array per digest costs.
+    var NO_DEVICE_STEPS = [];
+    /** This run's steps, narrowed by the SAME chips the run view applies and
+     *  cut to this device. Computed in applyFilter, not here: see the note
+     *  there. Skipping the chip pass would list steps the filter above says
+     *  are out of scope. */
+    $scope.deviceStepsFor = function (d) {
+      return (d && ($scope.deviceStepIndex || {})[d.name]) || NO_DEVICE_STEPS;
+    };
+    $scope.deviceStepState = function (d) {
+      return d && d.lastRun ? $scope.stepState[d.lastRun] : null;
+    };
+    $scope.deviceStepError = function (d) {
+      return d && d.lastRun ? $scope.stepError[d.lastRun] : "";
+    };
+    $scope.retryDeviceSteps = function (d) {
+      if (!d || !d.lastRun) return;
+      $scope.stepState[d.lastRun] = null;
+      loadGroupSteps({ name: d.lastRun });
+    };
+    /** Re-read the step lists the OPEN device rows are drawing. Used when the
+     *  layout is switched into, and by the background refresh. */
+    function loadDeviceGridSteps() {
+      ($scope.deviceGrid || []).forEach(function (d) {
+        if ($scope.openDeviceRow[d.name] && d.lastRun) loadGroupSteps({ name: d.lastRun });
+      });
+    }
+    $scope._loadDeviceGridSteps = loadDeviceGridSteps;
+    $scope.expandAllDevices = function () {
+      var rows = $scope.deviceGrid || [];
+      var open = rows.some(function (d) { return !$scope.openDeviceRow[d.name]; });
+      rows.forEach(function (d) {
+        $scope.openDeviceRow[d.name] = open;
+        if (open && d.lastRun) loadGroupSteps({ name: d.lastRun });
+      });
+    };
+
+    // ---- the summary tiles are filter controls -----------------------------
+    /** Clicking a summary number selects the filter that produces it.
+     *
+     *  The tile and the chip have to mean the same thing or this lies: the
+     *  tile counts steps whose resolved status is Complete, and the chip it
+     *  selects is that same value on that same axis, so the list below
+     *  narrows to exactly the rows the number counted.
+     *
+     *  Re-clicking clears the axis, so a tile is a toggle rather than a trap
+     *  -- and the panel opens, because a filter the user cannot see is the
+     *  unseeable state this widget already refuses to create.
+     */
+    function selectFacet(axis, value) {
+      var m = $scope.facet[axis] || ($scope.facet[axis] = {});
+      var only = Object.keys(m).length === 1 && m[value];
+      $scope.facet[axis] = {};
+      if (!only) { $scope.facet[axis][value] = true; $scope.facetsShown = true; }
+      applyFilter();
+      snapshot();
+    }
+    $scope.selectFacet = selectFacet;
+    $scope.filterComplete = function () { selectFacet("status", "Complete"); };
+    $scope.filterFailed = function () { selectFacet("status", "Fail"); };
+    $scope.filterExceptions = function () { selectFacet("exception", "Exceptions Found"); };
+
     $scope.facetsShown = false;
     $scope.toggleFacets = function () { $scope.facetsShown = !$scope.facetsShown; };
     $scope.facetTotal = function () {
@@ -890,6 +1118,12 @@
         if (g.verdict === "running" || g.running || live[g.name]) {
           loadGroupSteps(g, { force: true });
         }
+      });
+      // The device view draws the per-run step lists too, so an open device
+      // row on a still-moving run wants the same forced re-read.
+      ($scope.deviceGrid || []).forEach(function (d) {
+        if (!$scope.openDeviceRow[d.name] || !d.lastRun) return;
+        if (live[d.lastRun]) loadGroupSteps({ name: d.lastRun }, { force: true });
       });
       Object.keys($scope.openDevice).forEach(function (k) {
         if (!$scope.openDevice[k]) return;
@@ -1081,6 +1315,10 @@
     }
     $scope.exportDevicesCsv = function () {
       download(stampName("devices", "csv"), R.csvDevices($scope.devices));
+    };
+    /** The device view, exactly as filtered. */
+    $scope.exportDeviceGridCsv = function () {
+      download(stampName("devices", "csv"), R.csvDeviceGrid($scope.deviceGrid));
     };
     $scope.exportFailuresCsv = function () {
       download(stampName("failures", "csv"), R.csvFailures($scope.devices));
