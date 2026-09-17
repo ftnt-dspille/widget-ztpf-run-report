@@ -1559,6 +1559,11 @@
         group: facetValue(r && r.grp),
         device: facetValue(r && r.device),
         action: facetValue(r && r.action),
+        // The TRIGGER KEY -- what KIND of automation the step was, as opposed
+        // to which named action it belonged to. One action is a sequence of
+        // steps of several kinds, so this is the axis that answers "show me
+        // every firmware push" across the actions that merely contain one.
+        trigger: facetValue(r && r.trigger),
         status: facetValue(resolveStatus(r && r.status, r && r.queueStatus)),
         exception: facetValue(r && r.exception),
         // The record's own finished flag, grouped alongside the rest so
@@ -1575,7 +1580,7 @@
   // The step-level axes, in the order the filter panel stacks them. Group name
   // and tag are group-level and handled separately -- a run either carries the
   // tag or it does not, there is no "some of its steps do".
-  var STEP_FACETS = ["device", "action", "status", "exception"];
+  var STEP_FACETS = ["device", "action", "trigger", "status", "exception"];
   R.STEP_FACETS = STEP_FACETS;
 
   /** Hang each run's own facts off it, plus the distinct values it contains.
@@ -1623,7 +1628,8 @@
    *  and nothing else. A chip that selects nothing is worse than an absent
    *  chip, and a vocabulary read from the whole box would be full of them. */
   function facetVocab(tree) {
-    var out = { group: {}, tag: {}, device: {}, action: {}, status: {}, exception: {} };
+    var out = { group: {}, tag: {}, device: {}, action: {}, trigger: {},
+                status: {}, exception: {} };
     (tree || []).forEach(function (g) {
       out.group[g.name] = (out.group[g.name] || 0) + 1;
       (g.tags || []).forEach(function (t) { out.tag[t] = (out.tag[t] || 0) + 1; });
@@ -1660,7 +1666,8 @@
   R.chosen = chosen;
 
   function factHaystack(f) {
-    return (f.device + " " + f.action + " " + f.status + " " + f.exception).toLowerCase();
+    return (f.device + " " + f.action + " " + f.trigger + " " + f.status + " " +
+            f.exception).toLowerCase();
   }
 
   /** Narrow the run list.
@@ -1827,7 +1834,7 @@
    *  down to a run with two failures. */
   function runSummary(view) {
     var rows = view || [];
-    var devs = {}, acts = {};
+    var devs = {}, acts = {}, trigs = {};
     var t = { total: 0, complete: 0, failed: 0, running: 0, pending: 0,
               cancelled: 0, exceptions: 0, seconds: 0, done: 0, inFlight: 0 };
     var declared = 0, declaredDone = 0, timed = 0, timedSecs = 0;
@@ -1846,7 +1853,10 @@
       if (dTotal > 0 && dDone >= dTotal) runsDone += 1;
       else if (dTotal > 0) runsInProgress += 1;
       (g.deviceNames || []).forEach(function (d) { devs[d] = true; });
-      (g.factsView || []).forEach(function (f) { acts[f.action] = true; });
+      (g.factsView || []).forEach(function (f) {
+        acts[f.action] = true;
+        if (f.trigger && f.trigger !== NO_VALUE) trigs[f.trigger] = true;
+      });
       declared += (g.progress && g.progress.total) || 0;
       declaredDone += (g.progress && g.progress.complete) || 0;
       if (g.seconds > 0) { timed += 1; timedSecs += g.seconds; }
@@ -1858,6 +1868,10 @@
       runsRunning: rows.filter(function (g) { return g.verdict === "running"; }).length,
       devices: Object.keys(devs).length,
       actions: Object.keys(acts).length,
+      // Action TYPES -- distinct trigger keys. "12 actions of 4 types" is the
+      // shape of a run window; the two numbers answer different questions and
+      // collapsing them loses the one about variety.
+      triggers: Object.keys(trigs).length,
       steps: t.total,
       complete: t.complete,
       failed: t.failed,
@@ -1943,6 +1957,7 @@
         stepNumber: Number(r && r.stepNumber) || 0,
         name: facetValue(r && r.step),
         action: facetValue(r && r.action),
+        trigger: facetValue(r && r.trigger),
         status: status,
         color: statusColor(status),
         exception: exception,
@@ -1960,6 +1975,10 @@
         flagged: exception === "Exceptions Found",
         startedAt: aggStamp(r && r.startedAt),
         finishedAt: aggStamp(r && r.finishedAt),
+        // Precomputed, not built in the template: an ng-repeat expression that
+        // returns a fresh value every digest is how this widget has twice
+        // arrived at $rootScope:infdig.
+        when: stampRange(aggStamp(r && r.startedAt), aggStamp(r && r.finishedAt)),
         seconds: Number(r && r.secs) || 0
       };
     }).sort(function (a, b) {
@@ -1981,6 +2000,39 @@
     return Math.round(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000);
   }
   R.aggStamp = aggStamp;
+
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+  function hms(d) {
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+  }
+  function dmy(d) { return pad2(d.getDate()) + "/" + pad2(d.getMonth() + 1); }
+
+  /** A step's clock as ONE readable cell.
+   *
+   *  Start and stop are two columns' worth of width and almost always the same
+   *  day, so a run that took ninety seconds renders as "15/09 18:35:42 -
+   *  18:37:12" and only spells the date twice when the step actually crossed
+   *  midnight. A step still running shows its start and says so rather than
+   *  showing a stop time it does not have.
+   *
+   *  Local time, deliberately: every other stamp on this dashboard is local
+   *  (see the controller's `stamp`), and one column in UTC beside them would
+   *  be read as the same clock and quietly be hours out. */
+  function stampRange(startSecs, stopSecs) {
+    var a = Number(startSecs) || 0, b = Number(stopSecs) || 0;
+    if (!a && !b) return "";
+    if (!a) return dmy(new Date(b * 1000)) + " " + hms(new Date(b * 1000));
+    var da = new Date(a * 1000);
+    if (!b) return dmy(da) + " " + hms(da) + " - running";
+    var db = new Date(b * 1000);
+    var sameDay = da.getFullYear() === db.getFullYear() &&
+                  da.getMonth() === db.getMonth() && da.getDate() === db.getDate();
+    return sameDay
+      ? dmy(da) + " " + hms(da) + " - " + hms(db)
+      : dmy(da) + " " + hms(da) + " - " + dmy(db) + " " + hms(db);
+  }
+  R.stampRange = stampRange;
+
   R.groupStepRows = groupStepRows;
 
   /** Apply the active step-level chips to one run's step list, so the rows
@@ -1995,8 +2047,8 @@
         if (chosen(sel[axes[i]]).indexOf(r[axes[i]]) === -1) return false;
       }
       if (!q) return true;
-      return (r.device + " " + r.name + " " + r.action + " " + r.status + " " +
-              r.exception).toLowerCase().indexOf(q) !== -1;
+      return (r.device + " " + r.name + " " + r.action + " " + r.trigger + " " +
+              r.status + " " + r.exception).toLowerCase().indexOf(q) !== -1;
     });
   }
   R.filterStepRows = filterStepRows;
@@ -2120,28 +2172,120 @@
   }
   R.deviceStepRows = deviceStepRows;
 
-  R.csvDeviceGrid = function (rows) {
+  /** THE NARRATIVE SUMMARY -- the left-hand panel.
+   *
+   *  Everything the operator is NOT going to click: totals, counts and the
+   *  average clock. The clickable tiles beside it own the three numbers that
+   *  select a filter, and nothing appears in both places -- a number that is
+   *  a button in one panel and prose in the other teaches that neither is
+   *  reliably clickable.
+   *
+   *  ZEROES ARE OMITTED, which is the whole point of prose over a tile grid.
+   *  "0 run groups running" is a sentence that costs a line and says nothing;
+   *  a quiet window should read as a short summary rather than as a wall of
+   *  noughts. Only the four genuine totals are unconditional, because their
+   *  absence would read as data missing rather than as nothing happening. */
+  function summaryLines(s) {
+    var v = s || {};
+    var out = [];
+    function add(key, label, value, show) {
+      if (show === false) return;
+      out.push({ key: key, label: label, value: value });
+    }
+    add("runs", "Run groups", v.runs || 0);
+    add("runsRunning", "Running", v.runsInProgress || 0, (v.runsInProgress || 0) > 0);
+    add("runsDone", "Done", v.runsDone || 0, (v.runsDone || 0) > 0);
+    add("devices", "Devices", v.devices || 0);
+    add("steps", "Steps", v.steps || 0);
+    add("inFlight", "Steps in flight", v.inFlight || 0, (v.inFlight || 0) > 0);
+    add("actions", "Automation actions", v.actions || 0);
+    // "12 automation actions of 3 types" is the shape of a run window, and the
+    // second half is not implied by the first -- one type across twelve
+    // actions says something different from twelve of them. Dropped only when
+    // it is zero, which is the rule for everything here.
+    add("triggers", "Action types", v.triggers || 0, (v.triggers || 0) > 0);
+    add("avgRuntime", "Avg run time", v.avgRuntime || "--", (v.avgSeconds || 0) > 0);
+    return out;
+  }
+  R.summaryLines = summaryLines;
+
+  /** RUN GROUPS, summarised -- one row per dispatch, no step detail. */
+  R.csvRunGroupsView = function (view) {
     return toCsv(
-      ["Device", "Status", "Last run group", "Run started", "Run completed",
-       "Steps", "Complete", "Failed", "In flight", "Exceptions", "Verdict"],
-      (rows || []).map(function (r) {
-        return [r.name, r.status, r.lastRun,
-                r.lastRunStartedAt ? new Date(r.lastRunStartedAt * 1000).toISOString() : "",
-                r.lastRunFinishedAt ? new Date(r.lastRunFinishedAt * 1000).toISOString() : "",
-                r.steps, r.complete, r.failed, r.inFlight, r.exceptions, r.verdict];
+      ["Run group", "Status", "Verdict", "Created", "Completed", "Devices",
+       "Steps declared", "Steps reported", "Complete", "Complete %", "Failed",
+       "Exceptions", "In flight", "Runtime", "Tags"],
+      (view || []).map(function (g) {
+        var t = g.steps || {}, pr = g.progress || {};
+        return [g.name, g.status || "", g.verdict || "",
+                g.createDate ? new Date(g.createDate * 1000).toISOString() : "",
+                g.finishedAt ? new Date(g.finishedAt * 1000).toISOString() : "",
+                (g.deviceNames || []).length || g.totalDevices || 0,
+                pr.total || 0, t.total || 0, t.complete || 0, pr.percent || 0,
+                t.failed || 0, t.exceptions || 0, t.inFlight || 0,
+                g.runtime || "", (g.tags || []).join(" ")];
       }));
   };
 
-  R.csvRunSteps = function (view) {
-    var rows = [];
+  /** DEVICES, summarised -- one row per device, no step detail. */
+  R.csvDeviceGrid = function (rows) {
+    return toCsv(
+      ["Device", "Management IP", "Platform", "Firmware", "Device status",
+       "Verdict", "Last run group", "Run started", "Run completed", "Runs",
+       "Steps", "Complete", "Complete %", "Failed", "In flight", "Exceptions",
+       "Duration"],
+      (rows || []).map(function (r) {
+        return [r.name, r.managementIP, r.platform, r.firmware, r.status,
+                r.verdict, r.lastRun,
+                r.lastRunStartedAt ? new Date(r.lastRunStartedAt * 1000).toISOString() : "",
+                r.lastRunFinishedAt ? new Date(r.lastRunFinishedAt * 1000).toISOString() : "",
+                r.runs, r.steps, r.complete, r.percent, r.failed, r.inFlight,
+                r.exceptions, humanSeconds(r.seconds)];
+      }));
+  };
+
+  /** STEPS -- one row per step, and the opposite of the two above.
+   *
+   *  The run group and the device are COLUMNS here rather than the thing being
+   *  summarised, so the sheet can be pivoted on either. It carries the clock,
+   *  both status fields, the platform's message about the output, and the
+   *  step's own output text -- which is why this export exists at all, and
+   *  why it is the one that will wrap in a spreadsheet. `outputText` is not on
+   *  the step rows the dashboard draws (it is a document per step); the caller
+   *  fetches it and passes it in by uuid.
+   */
+  R.csvSteps = function (rows, textByUuid) {
+    var txt = textByUuid || {};
+    return toCsv(
+      ["Run group", "Device", "Step #", "Step name", "Automation action",
+       "Action type", "Status", "Output status", "Output status message",
+       "Started", "Stopped", "Seconds", "Done", "Output text"],
+      (rows || []).map(function (s) {
+        return [s.group || "", s.device, s.stepNumber, s.name, s.action,
+                s.trigger, s.status, s.exception, s.message || "",
+                s.startedAt ? new Date(s.startedAt * 1000).toISOString() : "",
+                s.finishedAt ? new Date(s.finishedAt * 1000).toISOString() : "",
+                s.seconds, s.done ? "yes" : "no",
+                txt[s.uuid] == null ? "" : String(txt[s.uuid])];
+      }));
+  };
+
+  /** The step rows of every run on screen, flattened and stamped with the run
+   *  they came from -- the substrate for the step export and the PDF. */
+  R.flattenStepRows = function (view) {
+    var out = [];
     (view || []).forEach(function (g) {
       (g.stepRows || []).forEach(function (s) {
-        rows.push([g.name, s.device, s.stepNumber, s.name, s.action, s.status,
-                   s.exception, s.seconds]);
+        var c = shallow({}, s);
+        c.group = g.name;
+        out.push(c);
       });
     });
-    return toCsv(["Run group", "Device", "Step", "Step name", "Automation action",
-                  "Status", "Exception status", "Seconds"], rows);
+    return out;
+  };
+
+  R.csvRunSteps = function (view) {
+    return R.csvSteps(R.flattenStepRows(view), {});
   };
 
   // ======================================================================

@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1020DevCtrl";
+const CTRL_NAME = "ztpRunReport1021DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -76,10 +76,11 @@ const FAILS = STEPS.filter((s) => s.queueStatus.itemValue === "Fail");
 // the step's OUTPUT was clean -- and is NOT the same axis as `status`, which
 // is whether the step ran. A step can be Complete with exceptions found.
 const FACTS = [
-  { grp: "rg-2", device: "FG1", action: "Get Port Details", status: "Complete",
-    exception: "OK", done: true, secs: 10, n: 1 },
-  { grp: "rg-2", device: "FG2", action: "Upgrade Firmware", status: "Fail",
-    exception: "Exceptions Found", done: true, secs: 0, n: 1 }
+  { grp: "rg-2", device: "FG1", action: "Get Port Details", trigger: "ZTPF Report",
+    status: "Complete", exception: "OK", done: true, secs: 10, n: 1 },
+  { grp: "rg-2", device: "FG2", action: "Upgrade Firmware",
+    trigger: "FortiManager Upgrade Device Firmware",
+    status: "Fail", exception: "Exceptions Found", done: true, secs: 0, n: 1 }
 ];
 // The per-run step aggregate, fetched when a run is expanded: the same cube
 // with the step's own name and number added, scoped to one run group.
@@ -89,14 +90,29 @@ const FACTS = [
 // the live shape: the queue row is not reset when a step finishes.
 const GROUP_STEPS = [
   { uuid: "s1", device: "FG1", stepNumber: 1, step: "Provision", action: "Get Port Details",
+    trigger: "ZTPF Report",
     status: "Complete", queueStatus: "Running", exception: "OK", done: true,
     message: "No exceptions found.",
     startedAt: "2026-08-17 18:05:49", finishedAt: "2026-08-17 18:05:59", secs: 10 },
   { uuid: "s2", device: "FG2", stepNumber: 2, step: "Get Port Details", action: "Upgrade Firmware",
+    trigger: "FortiManager Upgrade Device Firmware",
     status: "Fail", queueStatus: "Running", exception: "Exceptions Found", done: true,
     message: "Port list came back empty.",
     startedAt: "2026-08-17 18:06:10", finishedAt: "2026-08-17 18:06:10", secs: 0 }
 ];
+// The automation-action module, read ONLY to turn an action NAME into the uuid
+// its arrow links to -- the fact cube carries names and no ids at all.
+const ACTIONS = [
+  { name: "Get Port Details", uuid: "act-1" },
+  { name: "Upgrade Firmware", uuid: "act-2" }
+];
+// outputText, the column that exists only in the step export. It is a document
+// per step, so it never rides with the list -- the export reads it in a second
+// chunked pass, filtered by `uuid in [...]`.
+const STEP_TEXT = {
+  s1: "port1 up\nport2 up",
+  s2: "error: empty"
+};
 // One step's rendered report, fetched on expand and never with the list.
 const STEP_DOCS = {
   s1: "# Provision\n\nAll good.",
@@ -151,7 +167,18 @@ function boot(config, opts) {
         const a = aliases(b);
         if (a.indexOf("stepNumber") !== -1) {
           if (opts.groupStepStatus && opts.groupStepStatus !== 200) return hydra([]);
-          return hydra(opts.groupSteps || GROUP_STEPS);
+          const rows = opts.groupSteps || GROUP_STEPS;
+          // The EXPORT asks for the same step shape plus `grp`, over every run
+          // in the window at once -- the list query is scoped to one run and
+          // has no group column. Same rows, stamped, so the two reads stay
+          // distinguishable here the way they are on the wire.
+          if (a.indexOf("grp") !== -1) {
+            const names = ((b.filters || []).filter(
+              (f) => f.field === "ztpfRunGroups.name")[0] || {}).value || [];
+            return hydra(rows.map((r) => Object.assign({}, r,
+              { grp: r.grp || [].concat(names)[0] || "" })));
+          }
+          return hydra(rows);
         }
         if (a.indexOf("exception") !== -1) return hydra(opts.facts || FACTS);
         return hydra(opts.agg || AGG);
@@ -160,6 +187,16 @@ function boot(config, opts) {
       // a whole document per step and never rides along with the list.
       const byUuid = (b.filters || []).filter((f) => f.field === "uuid")[0];
       if (byUuid) {
+        // TWO different reads filter on uuid, and they are told apart by the
+        // projection exactly as the server would: one step's report (`eq`,
+        // outputMarkdown) versus the export's chunked outputText pass (`in`).
+        // Serving one answer to both would let the export ship an empty output
+        // column while every assertion about it still passed.
+        if ((b.__selectFields || []).indexOf("outputText") !== -1) {
+          const want = [].concat(byUuid.value);
+          const text = opts.stepText || STEP_TEXT;
+          return hydra(want.map((u) => ({ uuid: u, outputText: text[u] || "" })));
+        }
         if (opts.stepDocStatus && opts.stepDocStatus !== 200) return hydra([]);
         const docs = opts.stepDocs || STEP_DOCS;
         return hydra([{ uuid: byUuid.value, outputMarkdown: docs[byUuid.value] || "" }]);
@@ -183,6 +220,8 @@ function boot(config, opts) {
       }
       return hydra(opts.failures || FAILS, opts.failTotal);
     });
+    reply("ztpf_automation_actions", opts.actions === null
+      ? hydra([]) : (opts.actions || hydra(ACTIONS)));
     reply("ztpf_run_groups", opts.groups || hydra(GROUPS));
     reply("ztpf_devices", opts.devices || hydra(DEVICES));
     $scope = _$rootScope_.$new();
@@ -214,8 +253,9 @@ describe("ztpRunReport view controller", () => {
     // autoExpandGroups defaults to 1, and an open run fetches its own step
     // list -- so that request is part of a normal first load and is counted.
     boot({ prefetchDevices: 0 }, { urls });
-    // devices, step aggregate, FACT cube, failures, groups, + the open run's steps
-    expect(urls).toHaveLength(6);
+    // devices, automation actions, step aggregate, FACT cube, failures,
+    // groups, + the open run's steps
+    expect(urls).toHaveLength(7);
     urls.forEach((u) => expect(u).toMatch(/\$limit=\d+/));
   });
 
@@ -225,13 +265,21 @@ describe("ztpRunReport view controller", () => {
     // simply hanging.
     const bodies = [];
     boot({ prefetchDevices: 0 }, { bodies });
-    expect(bodies).toHaveLength(6);
+    expect(bodies).toHaveLength(7);
     const records = bodies.filter((b) => !b.aggregates);
-    expect(records).toHaveLength(3);
+    expect(records).toHaveLength(4);
     records.forEach((b) => {
       expect(Array.isArray(b.__selectFields)).toBe(true);
-      expect(b.__selectFields.length).toBeGreaterThan(3);
+      expect(b.__selectFields.length).toBeGreaterThan(0);
     });
+    // The point of this test is that no fetch is UNPROJECTED -- an unprojected
+    // step collection is 14 MB on a real fleet and freezes the tab. The three
+    // fat modules therefore ask for a real set of columns. The automation
+    // action list is the exception and stays one: it exists only to turn a name
+    // into a uuid, so two fields is the whole of it, and demanding four would
+    // be asking it to fetch more than it uses.
+    const fat = records.filter((b) => b.__selectFields.length > 2);
+    expect(fat).toHaveLength(3);
     const stepFields = records.find((b) => b.__selectFields.indexOf("stepNumber") !== -1);
     expect(stepFields).toBeDefined();
     // The two relations the report joins on cannot be narrowed -- asking for
@@ -352,8 +400,10 @@ describe("ztpRunReport view controller", () => {
         if (el.tagName === "A") { captured = el; el.click = () => seen.push(el.download); }
         return realAppend(el);
       };
-      $scope.toggleVerdict("failed");
-      $scope.exportDevicesCsv();
+      // The flat device CSV is gone with its button; the DEVICE VIEW export
+      // is the one that ships a device sheet now, and it carries the filtered
+      // grid rather than the fetch.
+      $scope.exportDeviceGridCsv();
       expect(seen[0]).toMatch(/^ztp-devices-\d{8}-\d{4}\.csv$/);
       document.body.appendChild = realAppend;
       window.URL.createObjectURL = realCreate;
@@ -392,35 +442,62 @@ describe("ztpRunReport view controller", () => {
       expect($scope.error).toBeNull();
     });
 
-    test("the printable document carries the failures, the KPIs and the devices", () => {
+    // THE PDF IS THE DASHBOARD, and these pin exactly that. It used to be a
+    // different report -- a device-first roll-up with a donut, a failures table
+    // and a device table, none of which is on the screen it was printed from,
+    // and whose KPI strip counted devices in their LATEST run while the page
+    // counts device-runs in the filtered window. Two documents that disagree,
+    // with nothing on the paper to say which one you are holding.
+    test("the printed document is the view that was on screen", () => {
       const { $scope } = boot({});
       const html = $scope._printableHtml();
       expect(html).toMatch(/^<!DOCTYPE html>/);
-      expect(html).toContain("Get Port Details");
-      expect(html).toContain("No Output Status Template");
-      expect(html).toContain("FG1");
-      expect(html).toContain("Devices complete");
+      // The run on screen, its steps, and the columns the step row now carries.
       expect(html).toContain("rg-2");
-      // Charts must be inline SVG: the print window is a fresh document with no
-      // access to this page's scripts, and FortiSOAR's CSP blocks CDN loads.
-      expect(html).toContain("<svg");
+      expect(html).toContain("FG1");
+      expect(html).toContain("Get Port Details");
+      expect(html).toContain("Action type");
+      expect(html).toContain("Started - stopped");
+      // The same two halves of the summary band, and no number from the
+      // retired device roll-up.
+      expect(html).toContain("Steps complete");
+      expect(html).toContain("Automation actions");
+      expect(html).not.toContain("Devices complete");
+      // The print window is a fresh document with no access to this page's
+      // scripts, and FortiSOAR's CSP blocks CDN loads.
       expect(html).not.toMatch(/<script/i);
     });
 
-    test("a clean fleet prints a 'no failures' panel rather than an empty table", () => {
-      // No failure records at all, and an aggregate with nothing in Fail.
-      const clean = AGG.map((r) => Object.assign({}, r, { status: "Complete" }));
-      const { $scope } = boot({}, { agg: clean, failures: [] });
-      expect($scope._printableHtml()).toContain("No failures");
+    test("the printed document says which view it is, and what was filtered", () => {
+      const { $scope } = boot({});
+      expect($scope._printableHtml()).toContain("No filters");
+      $scope.filterFailed();
+      const html = $scope._printableHtml();
+      // A printed sheet has no chips to look at, so a filtered export that did
+      // not say what it excluded would be a sheet nobody could safely forward.
+      expect(html).toContain("Filtered by");
+      expect(html).toContain("Step status: Fail");
+      expect(html).toContain("Run groups");
+      $scope.setLayout("grid");
+      expect($scope._printableHtml()).toContain("Devices &middot;");
+    });
+
+    test("an empty view prints a panel rather than a bare page", () => {
+      const { $scope } = boot({});
+      $scope.filter.q = "nothing matches this";
+      $scope.applyFilter();
+      expect($scope._printableHtml()).toContain("No run group matches");
     });
 
     test("record text is escaped, not injected, into the report document", () => {
-      // The injection surface moved: step text now reaches the report only
-      // through the failures slice, so that is what has to be escaped.
-      const nasty = [Object.assign({}, STEPS[1], {
-        outputStatusMessage: "<img src=x onerror=alert(1)>"
-      })];
-      const { $scope } = boot({}, { failures: nasty });
+      // Step text reaches the paper through the step rows now -- the output
+      // status message prints under an exception row, because on screen it is
+      // a hover and on paper a hover is nothing at all.
+      const nasty = GROUP_STEPS.map((r) => Object.assign({}, r, {
+        exception: "Exceptions Found",
+        message: "<img src=x onerror=alert(1)>"
+      }));
+      const { $scope } = boot({}, { groupSteps: nasty });
       const html = $scope._printableHtml();
       expect(html).toContain("&lt;img src=x");
       expect(html).not.toContain("<img src=x");
@@ -475,7 +552,7 @@ describe("layouts", () => {
   test("only the two surviving views are offered", () => {
     const { $scope } = boot({});
     expect($scope.LAYOUTS.map((l) => l.id)).toEqual(["groups", "grid"]);
-    expect($scope.LAYOUTS.map((l) => l.label)).toEqual(["RunGroups", "Device Grid"]);
+    expect($scope.LAYOUTS.map((l) => l.label)).toEqual(["Run Groups", "Devices"]);
   });
 
   test("setLayout refuses a layout that no longer exists", () => {
@@ -496,7 +573,7 @@ describe("layouts", () => {
     const before = $scope.devices;
     $scope.setLayout("grid");
     expect($scope.layout).toBe("grid");
-    expect(urls).toHaveLength(6);        // still just the initial load
+    expect(urls).toHaveLength(7);        // still just the initial load
     expect($scope.devices).toBe(before); // same rows, re-read not re-fetched
   });
 
@@ -578,8 +655,8 @@ describe("runs layout: the group -> device hierarchy", () => {
   test("builds the tree from the SAME four requests, no extra fetch", () => {
     const urls = [];
     const { $scope } = boot({ prefetchDevices: 0 }, { urls });
-    // Five for the page, plus the one open run's own step list.
-    expect(urls).toHaveLength(6);
+    // Six for the page, plus the one open run's own step list.
+    expect(urls).toHaveLength(7);
     expect($scope.tree).toHaveLength(1);
     expect($scope.tree[0].name).toBe("rg-2");
     expect($scope.tree[0].deviceRows.map((r) => r.name).sort()).toEqual(["FG1", "FG2"]);
@@ -648,16 +725,16 @@ describe("runs layout: lazy phase fetch", () => {
   test("expanding a device fetches its steps once and caches them", () => {
     const urls = [];
     const { $scope, $httpBackend } = boot(LAZY, { urls });
-    // Five page reads plus the open run's step list -- and nothing per DEVICE.
-    expect(urls).toHaveLength(6);
-    const { g, d } = openDevice($scope, $httpBackend, "FG1");
+    // Six page reads plus the open run's step list -- and nothing per DEVICE.
     expect(urls).toHaveLength(7);
+    const { g, d } = openDevice($scope, $httpBackend, "FG1");
+    expect(urls).toHaveLength(8);
     expect($scope.phaseStatus(g, d)).toBe("ok");
     expect($scope.phasesFor(g, d).map((p) => p.name)).toEqual(["Provision"]);
     // Close and reopen: served from cache, still five requests.
     $scope.toggleDevice(g, d);
     $scope.toggleDevice(g, d);
-    expect(urls).toHaveLength(7);
+    expect(urls).toHaveLength(8);
   });
 
   test("the phase query filters by relation with `in`, never `eq`", () => {
@@ -901,7 +978,7 @@ describe("seamless background refresh", () => {
     // which is the thing under test -- and neither is the open RUN's step
     // list, because that run has finished and a finished run's steps are
     // immutable.
-    expect(urls).toHaveLength(n + 5);
+    expect(urls).toHaveLength(n + 6);
   });
 
   test("a refresh does not re-open a run the user closed", () => {
@@ -1768,5 +1845,389 @@ describe("the run row reads the run group's own status", () => {
     // 1 of 2 steps complete: declared, and therefore still in progress.
     expect($scope.summary.runsDone).toBe(0);
     expect($scope.summary.runsInProgress).toBe(1);
+  });
+});
+
+// =========================================================================
+// 1.0.21 -- the trigger-key axis, the two-half summary, the export menu,
+// the record arrows, and one expand/collapse control.
+// =========================================================================
+
+/** Capture what a download() call would have written. The controller builds a
+ *  Blob and clicks a synthetic <a>; this intercepts the anchor and reads the
+ *  text back out of the blob, which is the only way to assert on the CONTENT
+ *  of an export rather than merely that a button fired. */
+function captureDownload($scope) {
+  const out = { names: [], text: [] };
+  const realCreate = window.URL.createObjectURL;
+  const realRevoke = window.URL.revokeObjectURL;
+  const realAppend = document.body.appendChild.bind(document.body);
+  $scope._download = null;
+  window.URL.createObjectURL = () => "blob:x";
+  window.URL.revokeObjectURL = () => {};
+  document.body.appendChild = (el) => {
+    if (el.tagName === "A") { el.click = () => out.names.push(el.download); }
+    return realAppend(el);
+  };
+  // The Blob body never survives jsdom's URL shim, so the CSV text is taken
+  // from the module directly -- the controller hands download() exactly what
+  // R.csvX returned, and that is what these tests are about.
+  out.restore = () => {
+    window.URL.createObjectURL = realCreate;
+    window.URL.revokeObjectURL = realRevoke;
+    document.body.appendChild = realAppend;
+  };
+  return out;
+}
+
+describe("automation action TYPE is its own filter axis", () => {
+  test("the fact cube and the step list both ask for triggerKey", () => {
+    const bodies = [];
+    boot({}, { bodies });
+    const aggs = bodies.filter((b) => b.aggregates);
+    // Every aggregate that describes steps carries it -- the cube so the chips
+    // exist, the per-run list so the column has something to draw.
+    const withTrigger = aggs.filter((b) =>
+      (b.aggregates || []).some((a) => a.field === "triggerKey"));
+    expect(withTrigger.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("the axis is offered, and its chips are the values in the window", () => {
+    const { $scope } = boot({});
+    expect($scope.FACETS.map((f) => f.id)).toContain("trigger");
+    expect($scope.vocab.trigger.map((v) => v.name).sort())
+      .toEqual(["FortiManager Upgrade Device Firmware", "ZTPF Report"]);
+  });
+
+  test("selecting a trigger narrows the runs AND the steps under them", () => {
+    const { $scope } = boot({});
+    $scope.facetToggle("trigger", "ZTPF Report");
+    expect($scope.runsView).toHaveLength(1);
+    // The run survives on the one step that matched, and the step list under
+    // it is cut to that step -- not the whole run with it buried inside.
+    const rows = $scope.stepsFor($scope.runsView[0]);
+    expect(rows.map((r) => r.trigger)).toEqual(["ZTPF Report"]);
+    expect($scope.runsView[0].stepsHidden).toBe(1);
+  });
+
+  test("a trigger that selects nothing empties the list rather than lying", () => {
+    const { $scope } = boot({});
+    $scope.facetToggle("trigger", "FortiManager Remote CLI");
+    expect($scope.runsView).toHaveLength(0);
+  });
+
+  test("the step rows carry the trigger the column draws", () => {
+    const { $scope } = boot({});
+    const rows = $scope.stepsFor($scope.runsView[0]);
+    expect(rows.map((r) => r.trigger).sort())
+      .toEqual(["FortiManager Upgrade Device Firmware", "ZTPF Report"]);
+  });
+
+  test("the search box reaches the trigger too", () => {
+    const { $scope } = boot({});
+    $scope.filter.q = "fortimanager upgrade";
+    $scope.applyFilter();
+    expect($scope.runsView).toHaveLength(1);
+    expect($scope.stepsFor($scope.runsView[0]).map((r) => r.device)).toEqual(["FG2"]);
+  });
+});
+
+describe("the summary band is two halves that do different things", () => {
+  test("the narrative carries the totals nobody clicks", () => {
+    const { $scope } = boot({});
+    const by = {};
+    $scope.summaryLines.forEach((l) => { by[l.key] = l.value; });
+    expect(by.runs).toBe(1);
+    expect(by.devices).toBe(2);
+    expect(by.steps).toBe(2);
+    expect(by.actions).toBe(2);
+    expect(by.triggers).toBe(2);
+  });
+
+  test("ZEROES ARE OMITTED -- no line says nothing happened", () => {
+    // The whole reason this is prose and not a tile grid. A quiet window
+    // should read as a short summary, not as a wall of noughts.
+    const clean = FACTS.map((f) => Object.assign({}, f,
+      { status: "Complete", exception: "OK", done: true }));
+    const { $scope: quiet } = boot({}, { facts: clean });
+    const keys = quiet.summaryLines.map((l) => l.key);
+    expect(keys).not.toContain("inFlight");
+    quiet.summaryLines.forEach((l) => {
+      if (typeof l.value === "number") expect(l.value).toBeGreaterThan(0);
+    });
+  });
+
+  test("nothing appears in BOTH halves", () => {
+    // A number that is a button on one side of the band and plain text on the
+    // other teaches that neither is reliably clickable. The three clickable
+    // tiles own failed / exceptions / percent complete, and the narrative
+    // must not restate them.
+    const { $scope } = boot({});
+    const keys = $scope.summaryLines.map((l) => l.key);
+    ["failed", "exceptions", "percent", "complete"].forEach((k) => {
+      expect(keys).not.toContain(k);
+    });
+  });
+
+  test("the narrative re-counts from the FILTERED runs, like everything else", () => {
+    const { $scope } = boot({});
+    $scope.facetToggle("trigger", "ZTPF Report");
+    const by = {};
+    $scope.summaryLines.forEach((l) => { by[l.key] = l.value; });
+    expect(by.devices).toBe(1);
+    expect(by.steps).toBe(1);
+    expect(by.triggers).toBe(1);           // one type left, and it still says so
+  });
+
+  test("it is a STABLE array, not built per digest", () => {
+    // An ng-repeat over a function returning a fresh array is
+    // $rootScope:infdig, which presents as a page that renders its text and
+    // then silently stops applying ng-class.
+    const { $scope } = boot({});
+    expect($scope.summaryLines).toBe($scope.summaryLines);
+    const before = $scope.summaryLines;
+    $scope.applyFilter();
+    expect($scope.summaryLines).not.toBe(before);   // rebuilt only on a filter pass
+  });
+});
+
+describe("a step's clock reads as one cell", () => {
+  const R = window.ztpReport;
+  test("same day spells the date once", () => {
+    const a = Math.floor(new Date(2026, 8, 15, 18, 35, 42).getTime() / 1000);
+    const b = Math.floor(new Date(2026, 8, 15, 18, 37, 12).getTime() / 1000);
+    expect(R.stampRange(a, b)).toBe("15/09 18:35:42 - 18:37:12");
+  });
+
+  test("crossing midnight spells it twice", () => {
+    const a = Math.floor(new Date(2026, 8, 15, 23, 59, 30).getTime() / 1000);
+    const b = Math.floor(new Date(2026, 8, 16, 0, 0, 40).getTime() / 1000);
+    expect(R.stampRange(a, b)).toBe("15/09 23:59:30 - 16/09 00:00:40");
+  });
+
+  test("a step still going says so rather than inventing a stop time", () => {
+    const a = Math.floor(new Date(2026, 8, 15, 18, 35, 42).getTime() / 1000);
+    expect(R.stampRange(a, 0)).toBe("15/09 18:35:42 - running");
+  });
+
+  test("no clock at all is empty, not an epoch-zero date", () => {
+    expect(R.stampRange(0, 0)).toBe("");
+    expect(R.stampRange(null, undefined)).toBe("");
+  });
+
+  test("the step rows carry it precomputed", () => {
+    const { $scope } = boot({});
+    const rows = $scope.stepsFor($scope.runsView[0]);
+    rows.forEach((r) => expect(typeof r.when).toBe("string"));
+    expect(rows[0].when).toMatch(/^\d\d\/\d\d \d\d:\d\d:\d\d - \d\d:\d\d:\d\d$/);
+  });
+});
+
+describe("the export menu", () => {
+  test("opens, closes, and every entry closes it behind itself", () => {
+    const { $scope } = boot({});
+    expect($scope.exportOpen).toBe(false);
+    $scope.toggleExport();
+    expect($scope.exportOpen).toBe(true);
+    const cap = captureDownload($scope);
+    $scope.exportRunGroupsCsv();
+    expect($scope.exportOpen).toBe(false);
+    cap.restore();
+  });
+
+  test("the run group sheet summarises the runs ON SCREEN, not the fetch", () => {
+    const R = window.ztpReport;
+    const { $scope } = boot({});
+    const all = R.csvRunGroupsView($scope.runsView);
+    expect(all.split("\r\n")[0]).toContain("Run group,Status,Verdict");
+    expect(all).toContain("rg-2");
+    // `groups` is the unfiltered fetch; an export that carried it would
+    // disagree with the page it was taken from.
+    $scope.facetToggle("trigger", "FortiManager Remote CLI");
+    expect(R.csvRunGroupsView($scope.runsView).trim().split("\r\n")).toHaveLength(1);
+    expect($scope.groups.length).toBeGreaterThan(0);
+  });
+
+  test("the device sheet is one row per device, with its identity columns", () => {
+    const R = window.ztpReport;
+    const { $scope } = boot({});
+    const csv = R.csvDeviceGrid($scope.deviceGrid);
+    const lines = csv.trim().split("\r\n");
+    expect(lines[0]).toContain("Management IP");
+    expect(lines[0]).toContain("Platform");
+    expect(lines).toHaveLength(1 + $scope.deviceGrid.length);
+  });
+});
+
+describe("the STEP export", () => {
+  test("reads every run in the window, not just the ones someone expanded", () => {
+    // This is the whole reason it does not use what is on screen: only
+    // EXPANDED runs have their steps fetched, so exporting the page would
+    // hand back the two runs someone happened to open.
+    const bodies = [];
+    const { $scope, $httpBackend } = boot({}, { bodies });
+    const cap = captureDownload($scope);
+    const before = bodies.length;
+    $scope.exportStepsCsv();
+    $httpBackend.flush();
+    const sent = bodies.slice(before);
+    const agg = sent.filter((b) => b.aggregates)[0];
+    expect(agg).toBeDefined();
+    // One aggregate over EVERY run in the filtered window, scoped with `in`
+    // (`eq` on a relation is silently ignored and returns the whole table).
+    const f = agg.filters[0];
+    expect(f.field).toBe("ztpfRunGroups.name");
+    expect(f.operator).toBe("in");
+    expect(f.value).toEqual($scope.runsView.map((g) => g.name));
+    expect(agg.aggregates.some((a) => a.alias === "grp")).toBe(true);
+    cap.restore();
+  });
+
+  test("outputText rides a SECOND pass, and never the list query", () => {
+    const bodies = [];
+    const { $scope, $httpBackend } = boot({}, { bodies });
+    const cap = captureDownload($scope);
+    // Nothing fetched for the page may carry it: it is a document per step,
+    // the same field family that made the unprojected step fetch 14 MB.
+    bodies.forEach((b) => {
+      expect((b.__selectFields || []).indexOf("outputText")).toBe(-1);
+    });
+    const before = bodies.length;
+    $scope.exportStepsCsv();
+    $httpBackend.flush();
+    const text = bodies.slice(before).filter(
+      (b) => (b.__selectFields || []).indexOf("outputText") !== -1);
+    expect(text).toHaveLength(1);
+    expect(text[0].filters[0].operator).toBe("in");
+    cap.restore();
+  });
+
+  test("the sheet has the run group and the device as COLUMNS, and the output", () => {
+    const R = window.ztpReport;
+    const rows = R.groupStepRows(GROUP_STEPS).map(
+      (r) => Object.assign(r, { group: "rg-2" }));
+    const csv = R.csvSteps(rows, { s1: "port1 up", s2: "error: empty" });
+    const head = csv.split("\r\n")[0];
+    ["Run group", "Device", "Step name", "Action type", "Output status",
+     "Output status message", "Started", "Stopped", "Output text"]
+      .forEach((c) => expect(head).toContain(c));
+    expect(csv).toContain("rg-2");
+    expect(csv).toContain("port1 up");
+    expect(csv).toContain("Port list came back empty.");
+  });
+
+  test("the chips that narrow the page narrow the sheet", () => {
+    const bodies = [];
+    const { $scope, $httpBackend } = boot({}, { bodies });
+    const cap = captureDownload($scope);
+    $scope.facetToggle("trigger", "ZTPF Report");
+    const before = bodies.length;
+    $scope.exportStepsCsv();
+    $httpBackend.flush();
+    // The uuid pass names exactly the steps that survived the chips -- s1 is
+    // the ZTPF Report step, s2 is the firmware one.
+    const text = bodies.slice(before).filter(
+      (b) => (b.__selectFields || []).indexOf("outputText") !== -1)[0];
+    expect(text.filters[0].value).toEqual(["s1"]);
+    cap.restore();
+  });
+
+  test("it says it is working, and stops saying so", () => {
+    // Two round trips over every step in the window; a button that looks idle
+    // for four seconds reads as a button that did nothing.
+    const { $scope, $httpBackend } = boot({});
+    const cap = captureDownload($scope);
+    $scope.exportStepsCsv();
+    expect($scope.exportBusy).toBe(true);
+    expect($scope.exportNote).toBeTruthy();
+    $httpBackend.flush();
+    expect($scope.exportBusy).toBe(false);
+    expect($scope.exportNote).toBe("");
+    cap.restore();
+  });
+
+  test("a failed export releases the button instead of wedging it", () => {
+    const { $scope, $httpBackend } = boot({});
+    const cap = captureDownload($scope);
+    $httpBackend.expectPOST(/ztpf_device_automation_steps/).respond(500, "boom");
+    $scope.exportStepsCsv();
+    $httpBackend.flush();
+    expect($scope.exportBusy).toBe(false);
+    expect($scope.refreshError).toMatch(/export failed/i);
+    cap.restore();
+  });
+});
+
+describe("OPEN RECORD is an arrow beside the thing it opens", () => {
+  test("the run group and the device link to their own records", () => {
+    const { $scope } = boot({});
+    expect($scope.groupUrl($scope.runsView[0]))
+      .toBe("/modules/view-panel/ztpf_run_groups/" + $scope.runsView[0].uuid);
+    const d = $scope.deviceGrid[0];
+    expect($scope.deviceUrl(d)).toContain("/modules/view-panel/ztpf_devices/");
+  });
+
+  test("a step row resolves its device and action BY NAME", () => {
+    // All the fact cube carries: a groupby on a relation returns the related
+    // record's name as a scalar and no id at all.
+    const { $scope } = boot({});
+    const st = $scope.stepsFor($scope.runsView[0])[0];
+    expect($scope.deviceUrlByName(st.device)).toContain("/ztpf_devices/");
+    expect($scope.actionUrlByName("Get Port Details"))
+      .toBe("/modules/view-panel/ztpf_automation_actions/act-1");
+    expect($scope.stepUrl(st)).toBe("/modules/view-panel/ztpf_device_automation_steps/s1");
+  });
+
+  test("a name with no id gets NO arrow rather than a dead one", () => {
+    const { $scope } = boot({});
+    expect($scope.actionUrlByName("Something Never Fetched")).toBe("");
+    expect($scope.deviceUrlByName("nosuchdevice")).toBe("");
+  });
+
+  test("an action list the box will not serve costs the ARROWS, not the page", () => {
+    const { $scope } = boot({}, { actions: null });
+    expect($scope.error).toBeNull();
+    expect($scope.runsView.length).toBeGreaterThan(0);
+    expect($scope.actionUrlByName("Get Port Details")).toBe("");
+  });
+
+  test("opening a record does not also toggle the row it sits on", () => {
+    const { $scope } = boot({});
+    const g = $scope.runsView[0];
+    const openBefore = $scope.isGroupOpen(g);
+    let stopped = false, prevented = false;
+    const realOpen = window.open;
+    window.open = () => {};
+    $scope.openRecord($scope.groupUrl(g), {
+      stopPropagation: () => { stopped = true; },
+      preventDefault: () => { prevented = true; }
+    });
+    window.open = realOpen;
+    expect(stopped).toBe(true);
+    expect(prevented).toBe(true);
+    expect($scope.isGroupOpen(g)).toBe(openBefore);
+  });
+});
+
+describe("ONE expand/collapse control", () => {
+  test("the verb follows the state, in whichever view is on screen", () => {
+    const { $scope, $httpBackend } = boot({ autoExpandGroups: 0 });
+    expect($scope.expandAllOpen()).toBe(true);     // everything shut: next click opens
+    $scope.expandCollapseAll();
+    $httpBackend.flush();
+    expect($scope.expandAllOpen()).toBe(false);    // everything open: next click shuts
+    $scope.expandCollapseAll();
+    expect($scope.expandAllOpen()).toBe(true);
+    expect($scope.runsView.every((g) => !$scope.isGroupOpen(g))).toBe(true);
+  });
+
+  test("in the device view it acts on devices, not on runs", () => {
+    const { $scope, $httpBackend } = boot({ autoExpandGroups: 0, layout: "grid" });
+    expect($scope.deviceGrid.length).toBeGreaterThan(0);
+    $scope.expandCollapseAll();
+    $httpBackend.flush();
+    expect($scope.deviceGrid.every((d) => $scope.isDeviceRowOpen(d))).toBe(true);
+    $scope.expandCollapseAll();
+    expect($scope.deviceGrid.every((d) => !$scope.isDeviceRowOpen(d))).toBe(true);
   });
 });

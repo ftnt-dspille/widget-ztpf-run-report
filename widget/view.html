@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.20/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.21/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -64,8 +64,8 @@
 /* headline + KPI strip share one row once there is room for both. Below
    1100px they stack, exactly as before. */
 .ztp-rr .rr-top { display: flex; gap: 12px; align-items: stretch; margin: 12px 0; flex-wrap: wrap; }
-.ztp-rr .rr-top > .rr-headline { flex: 1 1 420px; margin: 0; }
-.ztp-rr .rr-top > .rr-kpis { flex: 2 1 560px; margin: 0; }
+.ztp-rr .rr-top > .rr-headline { flex: 1 1 460px; margin: 0; }
+.ztp-rr .rr-top > .rr-kpis { flex: 0 1 372px; margin: 0; grid-template-columns: repeat(3, minmax(104px, 1fr)); }
 
 /* headline */
 .ztp-rr .rr-headline { display: flex; gap: 16px; align-items: center; margin: 16px 0 4px; padding: 12px 16px; border-radius: 8px; border: 1px solid var(--rr-line); background: var(--rr-fill); border-left-width: 4px; }
@@ -287,7 +287,8 @@
 .ztp-rr table.rr-steps tr.bad td { background: rgba(242,85,90,.07); }
 .ztp-rr table.rr-steps tr.flagged td { background: rgba(240,166,58,.07); }
 .ztp-rr table.rr-steps .c-n, .ztp-rr table.rr-steps .c-t { width: 1%; white-space: nowrap; text-align: right; }
-.ztp-rr table.rr-steps .c-dev, .ztp-rr table.rr-steps .c-st, .ztp-rr table.rr-steps .c-exc { width: 1%; white-space: nowrap; }
+.ztp-rr table.rr-steps .c-st, .ztp-rr table.rr-steps .c-exc { width: 1%; white-space: nowrap; }
+.ztp-rr table.rr-steps .c-dev { width: 1%; white-space: nowrap; }
 /* The report-dropdown column. 1% + nowrap is the table idiom for "as narrow
    as its content"; a fixed width would wander with the font. */
 .ztp-rr table.rr-steps .c-x { width: 1%; white-space: nowrap; padding-right: 0; }
@@ -499,6 +500,72 @@
   .ztp-rr .rr-actions, .ztp-rr .rr-controls, .ztp-rr .rr-seg { display: none; }
   .ztp-rr tr { page-break-inside: avoid; }
 }
+
+/* ---- the narrative summary -------------------------------------------
+   The totals as a wrapping definition list rather than as tiles. They are
+   read once, in passing, on the way to the three numbers that are buttons;
+   giving each of them a 118px card taught the eye to treat them as controls
+   and made the band twice as tall as the sentence it exists to support. */
+.ztp-rr .hl-facts { list-style: none; margin: 9px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 3px 18px; }
+.ztp-rr .hl-facts li { display: flex; align-items: baseline; gap: 5px; }
+.ztp-rr .hl-facts .f-l { font-size: var(--rr-t-micro); opacity: .6; }
+.ztp-rr .hl-facts .f-n { font-size: var(--rr-t-body); font-weight: 700; }
+
+/* ---- the export menu -------------------------------------------------- */
+.ztp-rr .rr-menu { position: relative; display: inline-flex; }
+.ztp-rr .rr-chev { font-size: 9px; margin-left: 5px; opacity: .7; }
+/* Full-viewport, behind the popup and above everything else, so a click
+   anywhere outside dismisses the menu instead of doing two things at once. */
+.ztp-rr .rr-menu-veil { position: fixed; inset: 0; z-index: 40; }
+.ztp-rr .rr-menu-pop { position: absolute; top: calc(100% + 4px); right: 0; z-index: 41;
+  min-width: 232px; display: flex; flex-direction: column; padding: 4px;
+  border: 1px solid var(--rr-line-2); border-radius: 6px;
+  /* OPAQUE, and opaque in whichever theme the host is wearing. The widget
+     inherits its background from the FortiSOAR shell and never learns what it
+     is, so a hard-coded panel colour is right on one theme and unreadable on
+     the other; `Canvas` is the browser's own page background for the current
+     colour scheme, which is exactly the question being asked. A translucent
+     popup over a table is the other failure mode -- the rows read through it. */
+  background: Canvas; color: CanvasText;
+  box-shadow: 0 8px 22px rgba(0,0,0,.35); }
+.ztp-rr .rr-menu-pop button { border: 0; background: transparent; color: inherit; font: inherit;
+  text-align: left; padding: 6px 9px; border-radius: 4px; cursor: pointer; font-size: var(--rr-t-body); }
+.ztp-rr .rr-menu-pop button:hover:not(:disabled) { background: var(--rr-hover); }
+.ztp-rr .rr-menu-pop button:disabled { opacity: .4; cursor: default; }
+.ztp-rr .rr-menu-pop em { display: block; font-style: normal; font-size: var(--rr-t-micro); opacity: .55; margin-top: 1px; }
+.ztp-rr .rr-busy { padding: 6px 0; font-size: var(--rr-t-micro); opacity: .7; }
+
+/* ---- the expand/collapse bar ------------------------------------------ */
+.ztp-rr .rr-listbar { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; }
+.ztp-rr .rr-listbar .rr-caret { margin-right: 5px; }
+
+/* ---- OPEN RECORD ------------------------------------------------------
+   One glyph, beside the thing it opens, in every place a record can be
+   reached: the run group, the device, the automation action, the step. It
+   holds its slot whether or not the row is hovered -- an arrow that only
+   appears on hover is an arrow nobody knows is there -- but it stays quiet
+   until it is pointed at. */
+.ztp-rr .rr-open { display: inline-block; margin-left: 4px; font-size: 11px; line-height: 1;
+  color: inherit; opacity: .35; text-decoration: none; cursor: pointer; }
+.ztp-rr .rr-open:hover { opacity: 1; color: var(--rr-accent); }
+
+/* The step number is a handle, not another number in the row. */
+.ztp-rr .stepno { display: inline-block; min-width: 18px; padding: 0 4px; border-radius: 3px;
+  background: var(--rr-hover); font-weight: 600; text-align: center; }
+
+/* ---- long names concatenate rather than widening the table ------------
+   Ten columns is what the step row now carries, and an action called
+   "Upgrade Firmware from Planning Sheet Target Firmware" will otherwise set
+   the width of the whole table. Each of these cells caps itself and hands
+   the full text to the title attribute, which is where it was already going
+   for the filter hint. */
+.ztp-rr table.rr-steps .ell { display: inline-block; max-width: 100%; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.ztp-rr table.rr-steps .c-dev { max-width: 150px; }
+.ztp-rr table.rr-steps .c-step { max-width: 210px; }
+.ztp-rr table.rr-steps .c-act { max-width: 190px; }
+.ztp-rr table.rr-steps .c-trg { max-width: 160px; }
+.ztp-rr table.rr-steps .c-when { width: 1%; white-space: nowrap; opacity: .8; }
 </style>
 
 <div class="ztp-rr" data-testid="ztp-run-report-root">
@@ -515,41 +582,62 @@
         generated {{ generatedAt | date:'short' }}
       </span>
     </h3>
+    <!-- TWO PIVOTS of one filtered cube, not two widgets. It sits with the
+         TITLE and not in the button cluster on the right, because it is not an
+         action -- it decides what the whole page below is about, and reading
+         it out of a row of Refresh/Export/PDF made the most consequential
+         control on the widget look like the least. -->
+    <span class="rr-seg" data-ng-if="!loading && !error" data-testid="rr-layout-switch">
+      <button data-ng-repeat="L in LAYOUTS" data-ng-class="{on: isLayout(L.id)}"
+              data-ng-click="setLayout(L.id)" title="{{ L.hint }}"
+              data-testid="rr-layout-{{L.id}}">{{ L.label }}</button>
+    </span>
     <div class="rr-actions">
-      <!-- TWO PIVOTS of one filtered cube, not two widgets. Which one answers
-           your question depends on the question, so the switch is on the
-           surface and not buried in settings; config.layout picks what a
-           dashboard opens with. -->
-      <span class="rr-seg" data-ng-if="!loading && !error" data-testid="rr-layout-switch">
-        <button data-ng-repeat="L in LAYOUTS" data-ng-class="{on: isLayout(L.id)}"
-                data-ng-click="setLayout(L.id)" title="{{ L.hint }}"
-                data-testid="rr-layout-{{L.id}}">{{ L.label }}</button>
-      </span>
       <!-- Background, like the timer: a manual refresh should not blank the
            page and collapse everything either. `loading` alone disables it --
            `refreshing` would make the button flicker on every tick. -->
       <button class="rr-btn" data-ng-click="refresh()" data-ng-disabled="loading"
               data-testid="rr-refresh">Refresh</button>
-      <!-- Every export is of what is ON SCREEN, filtered. An export that
-           quietly carried the unfiltered fetch would disagree with the page
-           it was taken from. -->
-      <button class="rr-btn" data-ng-click="exportRunStepsCsv()"
-              data-ng-disabled="loading || !runsView.length"
-              data-testid="rr-csv-run-steps">CSV: steps</button>
-      <button class="rr-btn" data-ng-click="exportDeviceGridCsv()"
-              data-ng-disabled="loading || !deviceGrid.length"
-              data-testid="rr-csv-devices">CSV: devices</button>
-      <button class="rr-btn" data-ng-click="exportRunGroupsCsv()"
-              data-ng-disabled="loading || !groups.length"
-              data-testid="rr-csv-groups">CSV: run groups</button>
-      <button class="rr-btn" data-ng-click="exportFailuresCsv()"
-              data-ng-disabled="loading || !failures.length"
-              data-testid="rr-csv-failures">CSV: failures</button>
+      <!-- ONE export control, three destinations. Four sibling CSV buttons
+           plus a PDF was five controls fighting for this corner, and
+           "CSV: steps" beside "CSV: run groups" asked the reader to work out
+           the difference from the filenames. Each entry says what the sheet is
+           ABOUT; every one of them is of what is ON SCREEN, filtered. -->
+      <span class="rr-menu" data-ng-if="!loading && !error">
+        <button class="rr-btn" data-ng-class="{on: exportOpen}"
+                data-ng-click="toggleExport($event)"
+                data-ng-disabled="exportBusy"
+                data-ng-attr-aria-expanded="{{ !!exportOpen }}"
+                data-testid="rr-export">{{ exportBusy ? 'Exporting...' : 'Export' }}
+          <span class="rr-chev">&#9662;</span></button>
+        <!-- The overlay is what makes an outside click dismiss the menu. A
+             dropdown that only closes on its own button is the half-finished
+             kind that ends up stuck open behind the next thing you do. -->
+        <span class="rr-menu-veil" data-ng-if="exportOpen" data-ng-click="closeExport()"></span>
+        <span class="rr-menu-pop" data-ng-if="exportOpen" data-testid="rr-export-menu">
+          <button data-ng-click="exportRunGroupsCsv()"
+                  data-ng-disabled="!runsView.length"
+                  data-testid="rr-export-rungroups">
+            Run Groups<em>one row per dispatch</em></button>
+          <button data-ng-click="exportDeviceGridCsv()"
+                  data-ng-disabled="!deviceGrid.length"
+                  data-testid="rr-export-devices">
+            Devices<em>one row per device</em></button>
+          <button data-ng-click="exportStepsCsv()"
+                  data-ng-disabled="!runsView.length"
+                  data-testid="rr-export-steps">
+            Steps<em>one row per step, with its output text</em></button>
+        </span>
+      </span>
       <button class="rr-btn primary" data-ng-click="exportPdf()"
-              data-ng-disabled="loading || !runsView.length"
+              data-ng-disabled="loading || (!runsView.length && !deviceGrid.length)"
               data-testid="rr-pdf">PDF</button>
     </div>
   </div>
+  <!-- A long export says so. The step sheet is two round trips over every step
+       in the window, and a button that looks idle for four seconds reads as a
+       button that did nothing. -->
+  <div class="rr-state rr-busy" data-ng-if="exportNote" data-testid="rr-export-note">{{ exportNote }}</div>
 
   <div class="rr-state" data-ng-if="loading" data-testid="rr-loading">Loading ZTP fleet data...</div>
 
@@ -577,6 +665,15 @@
          is about runs, the summary above it is about runs. -->
     <div class="rr-top">
 
+      <!-- THE LEFT HALF is everything the operator is NOT going to click:
+           the verdict sentence, then the totals as prose. Zeroes are omitted
+           by R.summaryLines -- "0 run groups running" costs a line and says
+           nothing, and a quiet window should read as a short summary rather
+           than as a grid of noughts.
+
+           Nothing appears both here and in the tiles beside it. A number that
+           is a button on one side of the band and plain text on the other
+           teaches that neither is reliably clickable. -->
       <div class="rr-headline" data-ng-if="verdictLine"
            data-ng-class="'lvl-' + verdictLine.level"
            data-testid="rr-headline">
@@ -584,47 +681,26 @@
         <div class="hl-body">
           <div class="hl-text" data-testid="rr-headline-text">{{ verdictLine.text }}</div>
           <div class="hl-detail" data-ng-if="verdictLine.detail">{{ verdictLine.detail }}</div>
+          <!-- Precomputed in applyFilter, never built in this expression: an
+               ng-repeat over a function that returns a fresh array is
+               $rootScope:infdig, which presents as a page that renders its
+               text and then silently stops applying ng-class. -->
+          <ul class="hl-facts" data-testid="rr-summary-facts">
+            <li data-ng-repeat="f in summaryLines track by f.key"
+                data-testid="rr-fact-{{f.key}}">
+              <span class="f-l">{{ f.label }}</span><b class="f-n">{{ f.value }}</b>
+            </li>
+          </ul>
         </div>
       </div>
 
-      <!-- ONE SUMMARY BAND, above the view switch and belonging to neither
-           view. Every tile is a sum over the run groups CURRENTLY ON SCREEN
-           -- the same `runsView` both layouts are folds of, folded by
-           ztpReport.runSummary. There is deliberately no second source for
-           these numbers to drift from: this widget already shipped a summary
-           that described the fetch while the list described the filter, and a
-           "0 failed" tile sitting directly above a filtered list containing
-           two failures is worse than no tile at all.
-
-           Nothing here names an outcome the automation might not have. The
-           axis is steps and actions, which mean the same thing whether the run
-           upgraded firmware, diffed a config, or did something added next
-           year. -->
+      <!-- THE RIGHT HALF is only the tiles that DO something. A tile and the
+           chip it selects must count the same thing or the number lies:
+           "Steps complete" selects status=Complete, which is the value the
+           tile summed. Clicking an already-selected tile clears it, and
+           selecting opens the filter panel -- a filter the user cannot see is
+           the unseeable state this widget refuses to create. -->
       <div class="rr-kpis" data-testid="rr-kpis-runs">
-        <div class="rr-kpi"><div class="n" data-testid="kpi-runs">{{ summary.runs }}</div>
-          <div class="l">Run groups</div></div>
-        <!-- Run groups by DECLARED progress: totalStepsComplete against
-             totalSteps, the two counters the run group record keeps itself.
-             A roll-up over step records cannot answer this -- the declared
-             total counts steps that have not produced a record yet. -->
-        <div class="rr-kpi">
-          <div class="n" data-testid="kpi-runs-done">{{ summary.runsDone }}</div>
-          <div class="l">Runs done</div></div>
-        <div class="rr-kpi" data-ng-class="{'rr-warnk': summary.runsInProgress > 0}">
-          <div class="n" data-testid="kpi-runs-inprogress">{{ summary.runsInProgress }}</div>
-          <div class="l">Runs running</div></div>
-        <div class="rr-kpi"><div class="n" data-testid="kpi-run-devices">{{ summary.devices }}</div>
-          <div class="l">Devices</div></div>
-        <div class="rr-kpi"><div class="n" data-testid="kpi-actions">{{ summary.actions }}</div>
-          <div class="l">Actions</div></div>
-        <div class="rr-kpi"><div class="n" data-testid="kpi-steps">{{ summary.steps }}</div>
-          <div class="l">Steps</div></div>
-        <!-- CLICKABLE TILES. A tile and the chip it selects must count the
-             same thing or the number lies: "Steps complete" selects
-             status=Complete, which is the value the tile summed. Clicking an
-             already-selected tile clears it, and selecting opens the filter
-             panel -- a filter the user cannot see is the unseeable state this
-             widget refuses to create. -->
         <div class="rr-kpi clickable" data-ng-class="{good: summary.percent >= 100, on: facetOn('status', 'Complete')}"
              data-ng-click="filterComplete()"
              title="Filter to completed steps"
@@ -640,15 +716,6 @@
              title="Filter to steps that reported exceptions"
              data-testid="kpi-exceptions">
           <div class="n">{{ summary.exceptions }}</div><div class="l">Exceptions</div></div>
-        <!-- IN FLIGHT is the stepDone count and nothing else. Summing the
-             status vocabulary here reported hundreds of steps in flight on a
-             fleet where every one of them had finished: their queue rows were
-             never reset, and the queue state is not the outcome. -->
-        <div class="rr-kpi" data-ng-class="{'rr-warnk': summary.inFlight > 0}"
-             title="Steps the platform has not marked done">
-          <div class="n" data-testid="kpi-running">{{ summary.inFlight }}</div>
-          <div class="l">Steps in flight</div></div>
-        <div class="rr-kpi"><div class="n">{{ summary.avgRuntime }}</div><div class="l">Avg run time</div></div>
       </div>
     </div>
 
@@ -693,12 +760,6 @@
       </button>
       <button class="rr-btn" data-ng-if="anyFilter()" data-ng-click="clearFilters()"
               data-testid="rr-clear">Clear filters</button>
-      <button class="rr-btn" data-ng-if="isLayout('groups')" data-ng-click="expandAllGroups()"
-              data-testid="rr-expand-all-runs">Expand all runs</button>
-      <button class="rr-btn" data-ng-if="isLayout('grid')" data-ng-click="expandAllDevices()"
-              data-testid="rr-expand-all-devices">Expand all devices</button>
-      <span class="rr-count" data-ng-if="isLayout('groups')">{{ runsView.length }} of {{ runs.length }} runs shown</span>
-      <span class="rr-count" data-ng-if="isLayout('grid')">{{ deviceGrid.length }} device{{ deviceGrid.length === 1 ? '' : 's' }} in these runs</span>
     </div>
 
     <!-- ================= THE FACET PANEL =============================
@@ -746,6 +807,20 @@
       </div>
     </div>
 
+    <!-- ONE control, directly above the rows it acts on and always below the
+         filter panel. It used to sit in the controls row between Clear filters
+         and a count, where it was read as another filter; and there were two
+         of them, one per view, both saying "Expand all" and neither admitting
+         that the second click collapses. The verb follows the state. -->
+    <div class="rr-listbar">
+      <button class="rr-btn" data-ng-click="expandCollapseAll()"
+              data-ng-attr-title="{{ expandAllOpen() ? 'Expand every row' : 'Collapse every row' }}"
+              data-testid="rr-expand-all">
+        <span class="rr-caret" data-ng-class="{on: !expandAllOpen()}">&#9656;</span>Expand/Collapse All</button>
+      <span class="rr-count" data-ng-if="isLayout('groups')">{{ runsView.length }} of {{ runs.length }} runs shown</span>
+      <span class="rr-count" data-ng-if="isLayout('grid')">{{ deviceGrid.length }} device{{ deviceGrid.length === 1 ? '' : 's' }} in these runs</span>
+    </div>
+
     <!-- ================= RUNS (run group -> steps) ================= -->
     <!-- The default layout, and the one the widget is really for. A ZTP device
          is almost never dispatched alone: an operator pushes a run group of
@@ -768,6 +843,15 @@
           <span class="rr-caret" data-ng-class="{on: isGroupOpen(g)}">&#9656;</span>
           <span class="run-id">
             <span class="run-name mono">{{ g.name }}</span>
+            <!-- OPEN RECORD, beside the thing it opens. It used to be a
+                 word-and-arrow link pinned to the far right of the row, a
+                 screen away from the name it belonged to and in a different
+                 column on every row, because the run numbers in between are
+                 not a fixed width. An arrow next to the name is always in the
+                 same place relative to what it opens. -->
+            <a class="rr-open" data-ng-if="groupUrl(g)" data-ng-href="{{ groupUrl(g) }}"
+               data-ng-click="openRecord(groupUrl(g), $event)"
+               title="Open Record" data-testid="rr-run-link">&#8599;</a>
             <span class="run-when">{{ stamp(g.createDate) }}</span>
           </span>
           <span class="pill" data-ng-class="verdictClass(g.verdict)"
@@ -812,10 +896,6 @@
             <span class="dim" data-ng-if="g.runtime">&middot; {{ g.runtime }}</span>
           </span>
 
-          <a class="rr-link" data-ng-if="groupUrl(g)" data-ng-href="{{ groupUrl(g) }}"
-             data-ng-click="openRecord(groupUrl(g), $event)"
-             title="Open this run group record"
-             data-testid="rr-run-link">Open run &#8599;</a>
         </div>
 
         <!-- LEVEL 2: every step in this run -->
@@ -835,10 +915,12 @@
               <th class="c-x"></th>
               <th class="c-dev">Device</th>
               <th class="c-n">#</th>
-              <th class="c-step">Step</th>
+              <th class="c-step">Step name</th>
               <th class="c-act">Automation action</th>
+              <th class="c-trg">Action type</th>
               <th class="c-st">Status</th>
-              <th class="c-exc">Exception</th>
+              <th class="c-exc">Output status</th>
+              <th class="c-when">Started - stopped</th>
               <th class="c-t">Time</th>
             </tr></thead>
             <tbody>
@@ -859,19 +941,43 @@
                 <td class="c-dev">
                   <!-- Clicking a cell filters by it. Reading a step list and
                        then hunting for the matching chip above is the same
-                       drill-down done twice. -->
-                  <button class="cell-filter" data-ng-click="facetToggle('device', st.device)"
+                       drill-down done twice. The arrow beside it opens the
+                       record, which is the other thing a name is good for. -->
+                  <button class="cell-filter ell" data-ng-click="facetToggle('device', st.device)"
                           data-ng-class="{on: facetOn('device', st.device)}"
                           data-testid="rr-step-device"
-                          title="Filter to {{ st.device }}">{{ st.device }}</button>
+                          title="{{ st.device }} -- click to filter">{{ st.device }}</button>
+                  <a class="rr-open" data-ng-if="deviceUrlByName(st.device)"
+                     data-ng-href="{{ deviceUrlByName(st.device) }}"
+                     data-ng-click="openRecord(deviceUrlByName(st.device), $event)"
+                     title="Open Record" data-testid="rr-step-device-link">&#8599;</a>
                 </td>
-                <td class="c-n mono">{{ st.stepNumber }}</td>
-                <td class="c-step">{{ st.name }}</td>
+                <!-- The step NUMBER is the step's identity inside its run, so
+                     it is the thing the record arrow belongs to. Boxed and
+                     mono so it reads as a handle rather than as one more
+                     number in a row full of them. -->
+                <td class="c-n"><span class="stepno mono">{{ st.stepNumber }}</span><a class="rr-open"
+                    data-ng-if="stepUrl(st)" data-ng-href="{{ stepUrl(st) }}"
+                    data-ng-click="openRecord(stepUrl(st), $event)"
+                    title="Open Record" data-testid="rr-step-link">&#8599;</a></td>
+                <td class="c-step ell" title="{{ st.name }}">{{ st.name }}</td>
                 <td class="c-act">
-                  <button class="cell-filter" data-ng-click="facetToggle('action', st.action)"
+                  <button class="cell-filter ell" data-ng-click="facetToggle('action', st.action)"
                           data-ng-class="{on: facetOn('action', st.action)}"
                           data-testid="rr-step-action"
-                          title="Filter to {{ st.action }}">{{ st.action }}</button>
+                          title="{{ st.action }} -- click to filter">{{ st.action }}</button>
+                  <a class="rr-open" data-ng-if="actionUrlByName(st.action)"
+                     data-ng-href="{{ actionUrlByName(st.action) }}"
+                     data-ng-click="openRecord(actionUrlByName(st.action), $event)"
+                     title="Open Record" data-testid="rr-step-action-link">&#8599;</a>
+                </td>
+                <!-- The trigger key: what KIND of automation this step was, as
+                     against which named action it belonged to. -->
+                <td class="c-trg">
+                  <button class="cell-filter ell" data-ng-click="facetToggle('trigger', st.trigger)"
+                          data-ng-class="{on: facetOn('trigger', st.trigger)}"
+                          data-testid="rr-step-trigger"
+                          title="{{ st.trigger }} -- click to filter">{{ st.trigger }}</button>
                 </td>
                 <td class="c-st"><span class="st-dot" data-ng-style="{background: st.color}"></span><button
                     class="cell-filter" data-ng-click="facetToggle('status', st.status)"
@@ -886,11 +992,16 @@
                     data-ng-click="facetToggle('exception', st.exception)"
                     data-testid="rr-step-exception"
                     title="{{ st.message || 'No output status message.' }}">{{ st.exception }}</button></td>
+                <!-- Start and stop in ONE cell -- two columns' worth of width
+                     for two times that are almost always the same day. The
+                     date is spelled once unless the step crossed midnight;
+                     see R.stampRange. -->
+                <td class="c-when mono">{{ st.when || '--' }}</td>
                 <td class="c-t mono">{{ st.seconds ? human(st.seconds) : '--' }}</td>
               </tr>
               <tr data-ng-repeat-end data-ng-if="isStepOpen(st)" class="step-doc-row"
                   data-testid="rr-step-doc-row">
-                <td colspan="8">
+                <td colspan="10">
                   <div class="ph-state" data-ng-if="stepDocStatus(st) === 'loading'"
                        data-testid="rr-step-doc-loading">Loading report...</div>
                   <div class="ph-err" data-ng-if="stepDocStatus(st) === 'error'"
@@ -991,6 +1102,9 @@
           <span class="rr-caret" data-ng-class="{on: isDeviceRowOpen(d)}">&#9656;</span>
           <span class="run-id">
             <span class="run-name" data-testid="rr-device-name">{{ d.name }}</span>
+            <a class="rr-open" data-ng-if="deviceUrl(d)" data-ng-href="{{ deviceUrl(d) }}"
+               data-ng-click="openRecord(deviceUrl(d), $event)"
+               title="Open Record" data-testid="rr-device-link">&#8599;</a>
             <span class="run-when mono">{{ d.managementIP || '--' }}<span
               data-ng-if="d.platform"> &middot; {{ d.platform }}</span></span>
           </span>
@@ -1032,15 +1146,15 @@
                     data-ng-click="facetToggle('group', d.lastRun)"
                     data-testid="rr-device-run-chip"
                     title="Filter to run group {{ d.lastRun }}">{{ d.lastRun }}</button>
+            <a class="rr-open" data-ng-if="d.lastRunUuid"
+               data-ng-href="/modules/view-panel/ztpf_run_groups/{{ d.lastRunUuid }}"
+               data-ng-click="openRecord('/modules/view-panel/ztpf_run_groups/' + d.lastRunUuid, $event)"
+               title="Open Record" data-testid="rr-device-run-link">&#8599;</a>
             <span class="dim" data-testid="rr-device-run-started">{{ stamp(d.lastRunStartedAt) }}</span>
             <span class="dim">&rarr;</span>
             <span class="dim" data-testid="rr-device-run-finished">{{ d.lastRunFinishedAt ? stamp(d.lastRunFinishedAt) : 'running' }}</span>
           </span>
 
-          <a class="rr-link" data-ng-if="deviceUrl(d)" data-ng-href="{{ deviceUrl(d) }}"
-             data-ng-click="openRecord(deviceUrl(d), $event)"
-             title="Open this device record"
-             data-testid="rr-device-link">Open device &#8599;</a>
         </div>
 
         <!-- LEVEL 2: the steps of that last run, for this device.
@@ -1066,10 +1180,12 @@
             <thead><tr>
               <th class="c-x"></th>
               <th class="c-n">#</th>
-              <th class="c-step">Step</th>
+              <th class="c-step">Step name</th>
               <th class="c-act">Automation action</th>
+              <th class="c-trg">Action type</th>
               <th class="c-st">Status</th>
-              <th class="c-exc">Exception</th>
+              <th class="c-exc">Output status</th>
+              <th class="c-when">Started - stopped</th>
               <th class="c-t">Time</th>
             </tr></thead>
             <tbody>
@@ -1084,13 +1200,30 @@
                           title="Show this step's report"
                           data-testid="rr-device-step-toggle">&#9656;</button>
                 </td>
-                <td class="c-n mono">{{ st.stepNumber }}</td>
-                <td class="c-step">{{ st.name }}</td>
+                <!-- The step NUMBER is the step's identity inside its run, so
+                     it is the thing the record arrow belongs to. Boxed and
+                     mono so it reads as a handle rather than as one more
+                     number in a row full of them. -->
+                <td class="c-n"><span class="stepno mono">{{ st.stepNumber }}</span><a class="rr-open"
+                    data-ng-if="stepUrl(st)" data-ng-href="{{ stepUrl(st) }}"
+                    data-ng-click="openRecord(stepUrl(st), $event)"
+                    title="Open Record" data-testid="rr-device-step-link">&#8599;</a></td>
+                <td class="c-step ell" title="{{ st.name }}">{{ st.name }}</td>
                 <td class="c-act">
-                  <button class="cell-filter" data-ng-click="facetToggle('action', st.action)"
+                  <button class="cell-filter ell" data-ng-click="facetToggle('action', st.action)"
                           data-ng-class="{on: facetOn('action', st.action)}"
                           data-testid="rr-device-step-action"
-                          title="Filter to {{ st.action }}">{{ st.action }}</button>
+                          title="{{ st.action }} -- click to filter">{{ st.action }}</button>
+                  <a class="rr-open" data-ng-if="actionUrlByName(st.action)"
+                     data-ng-href="{{ actionUrlByName(st.action) }}"
+                     data-ng-click="openRecord(actionUrlByName(st.action), $event)"
+                     title="Open Record" data-testid="rr-device-step-action-link">&#8599;</a>
+                </td>
+                <td class="c-trg">
+                  <button class="cell-filter ell" data-ng-click="facetToggle('trigger', st.trigger)"
+                          data-ng-class="{on: facetOn('trigger', st.trigger)}"
+                          data-testid="rr-device-step-trigger"
+                          title="{{ st.trigger }} -- click to filter">{{ st.trigger }}</button>
                 </td>
                 <td class="c-st"><span class="st-dot" data-ng-style="{background: st.color}"></span><button
                     class="cell-filter" data-ng-click="facetToggle('status', st.status)"
@@ -1102,11 +1235,12 @@
                     data-ng-click="facetToggle('exception', st.exception)"
                     data-testid="rr-device-step-exception"
                     title="{{ st.message || 'No output status message.' }}">{{ st.exception }}</button></td>
+                <td class="c-when mono">{{ st.when || '--' }}</td>
                 <td class="c-t mono">{{ st.seconds ? human(st.seconds) : '--' }}</td>
               </tr>
               <tr data-ng-repeat-end data-ng-if="isStepOpen(st)" class="step-doc-row"
                   data-testid="rr-device-step-doc-row">
-                <td colspan="7">
+                <td colspan="9">
                   <div class="ph-state" data-ng-if="stepDocStatus(st) === 'loading'">Loading report...</div>
                   <div class="ph-err" data-ng-if="stepDocStatus(st) === 'error'">
                     {{ stepDocMessage(st) }}

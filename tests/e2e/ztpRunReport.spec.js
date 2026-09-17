@@ -123,10 +123,10 @@ function factCube() {
     const grp = relName(s.ztpfRunGroups) || s.ztpfGroup || '';
     const device = relName(s.ztpfDevices);
     if (!device || !grp) return;
-    const row = { grp, device, action: actionOf(s), status: statusOf(s),
-                  exception: exceptionOf(s), done: doneOf(s) };
-    const key = [row.grp, row.device, row.action, row.status, row.exception,
-                 row.done].join('|');
+    const row = { grp, device, action: actionOf(s), trigger: s.triggerKey || '',
+                  status: statusOf(s), exception: exceptionOf(s), done: doneOf(s) };
+    const key = [row.grp, row.device, row.action, row.trigger, row.status,
+                 row.exception, row.done].join('|');
     const got = by.get(key) || Object.assign({ secs: 0, n: 0 }, row);
     got.n += 1;
     got.secs += Number(s.stepTimeSeconds) || 0;
@@ -148,7 +148,8 @@ function stepsForGroup(names) {
     .map((s) => ({
       // Grouped by uuid on the real box, so each row IS one step.
       uuid: s.uuid, device: relName(s.ztpfDevices), stepNumber: s.stepNumber,
-      step: s.name, action: actionOf(s), status: statusOf(s),
+      step: s.name, action: actionOf(s), trigger: s.triggerKey || '',
+      status: statusOf(s),
       exception: exceptionOf(s), message: messageOf(s), done: doneOf(s),
       // A `max` over a timestamp column returns a formatted UTC STRING, not
       // the epoch the record carries. Emit what the platform emits.
@@ -223,7 +224,19 @@ test.describe('ztpRunReport', () => {
         if (alias.indexOf('stepNumber') !== -1) {
           const byGroup = (body.filters || [])
             .filter((f) => f.field === 'ztpfRunGroups.name')[0];
-          return r.fulfill(json(stepsForGroup(byGroup && byGroup.value)));
+          const doc = stepsForGroup(byGroup && byGroup.value);
+          // The EXPORT asks for the same step shape plus `grp`, over every run
+          // in the window at once; the list query is scoped to one run and has
+          // no group column. Stamp it, so the two stay distinguishable here the
+          // way they are on the wire.
+          if (alias.indexOf('grp') !== -1) {
+            const byUuidIdx = {};
+            memberOf(STEPS).forEach((x) => {
+              byUuidIdx[x.uuid] = relName(x.ztpfRunGroups) || x.ztpfGroup || '';
+            });
+            doc['hydra:member'].forEach((m) => { m.grp = byUuidIdx[m.uuid] || ''; });
+          }
+          return r.fulfill(json(doc));
         }
         if (alias.indexOf('exception') !== -1) return r.fulfill(json(FACTS));
         return r.fulfill(json(STEP_AGG));
@@ -232,6 +245,18 @@ test.describe('ztpRunReport', () => {
       // report, fetched only when a step is expanded; a per-device filter is
       // the lazy phase fetch; anything else is the failures-only slice.
       const byUuid = (body.filters || []).filter((f) => f.field === 'uuid')[0];
+      // TWO reads filter on uuid, told apart by the projection exactly as the
+      // server would: one step's report (`eq`, outputMarkdown) against the
+      // export's chunked outputText pass (`in`). Serving one answer to both
+      // would let the export ship an empty output column while every
+      // assertion about it still passed.
+      if (byUuid && (body.__selectFields || []).indexOf('outputText') !== -1) {
+        const want = [].concat(byUuid.value);
+        return r.fulfill(json({
+          'hydra:member': want.map((u) => ({ uuid: u, outputText: 'output for ' + u })),
+          'hydra:totalItems': want.length
+        }));
+      }
       if (byUuid) {
         const rec = memberOf(STEPS).filter((x) => x.uuid === byUuid.value)[0] || {};
         return r.fulfill(json({ 'hydra:member': [{
@@ -275,6 +300,16 @@ test.describe('ztpRunReport', () => {
     }
     const devicesDoc = config && config.__tags
       ? tagged(DEVICES, [['edge'], ['core'], ['edge'], []]) : DEVICES;
+    // The automation-action module: read only to turn an action NAME into the
+    // uuid its arrow links to. Synthesised from the names the capture's steps
+    // actually carry, so the arrows resolve for exactly the rows on screen.
+    const ACTION_NAMES = [...new Set(memberOf(STEPS).map(actionOf).filter(Boolean))];
+    const ACTION_DOC = {
+      'hydra:member': ACTION_NAMES.map((n, i) => ({ name: n, uuid: 'act-uuid-' + i })),
+      'hydra:totalItems': ACTION_NAMES.length
+    };
+    await page.route('**/api/query/ztpf_automation_actions**', (r) =>
+      r.fulfill(json((config && config.__noActions) ? EMPTY : ACTION_DOC)));
     await page.route('**/api/query/ztpf_run_groups**', (r) => r.fulfill(json(groupsDoc)));
     await page.route('**/api/query/ztpf_devices**', (r) => r.fulfill(json(devicesDoc)));
     await page.addInitScript((args) => {
@@ -293,7 +328,9 @@ test.describe('ztpRunReport', () => {
     // ONE summary band now, above the view switch and belonging to neither
     // view -- both layouts are folds of the same filtered cube.
     await expect(page.getByTestId('rr-kpis-runs')).toBeVisible();
-    await expect(page.getByTestId('kpi-runs')).toHaveText('2');
+    // The totals live in the NARRATIVE panel now; the tile grid is only the
+    // three numbers that select a filter.
+    await expect(page.getByTestId('rr-fact-runs').locator('.f-n')).toHaveText('2');
   });
 
   // -------------------------------------------------------------------------
@@ -312,8 +349,8 @@ test.describe('ztpRunReport', () => {
 
     const buttons = page.locator('[data-testid="rr-layout-switch"] button');
     await expect(buttons).toHaveCount(2);
-    await expect(buttons.nth(0)).toHaveText('RunGroups');
-    await expect(buttons.nth(1)).toHaveText('Device Grid');
+    await expect(buttons.nth(0)).toHaveText('Run Groups');
+    await expect(buttons.nth(1)).toHaveText('Devices');
 
     await page.getByTestId('rr-layout-grid').click();
     await expect(page.getByTestId('rr-layout-body-grid')).toBeVisible();
@@ -358,13 +395,113 @@ test.describe('ztpRunReport', () => {
     // Same shape as the run view's table, minus Device: the row you opened
     // already names it.
     const heads = table.locator('thead th');
-    await expect(heads).toHaveCount(7);
+    await expect(heads).toHaveCount(9);
     await expect(table.locator('thead')).not.toContainText('Device');
-    await expect(heads.nth(2)).toHaveText('Step');
+    await expect(heads.nth(2)).toHaveText('Step name');
     await expect(heads.nth(3)).toHaveText('Automation action');
-    await expect(heads.nth(4)).toHaveText('Status');
-    await expect(heads.nth(5)).toHaveText('Exception');
+    await expect(heads.nth(4)).toHaveText('Action type');
+    await expect(heads.nth(5)).toHaveText('Status');
+    await expect(heads.nth(6)).toHaveText('Output status');
+    await expect(heads.nth(7)).toHaveText('Started - stopped');
     await expect(row.getByTestId('rr-device-step').first()).toBeVisible();
+  });
+
+  // -------------------------------------------------------------------------
+  // 1.0.21: the trigger axis, the narrative summary, and one expand control.
+  // -------------------------------------------------------------------------
+  test('Automation action type is a filter axis, and a step column', async ({ page }) => {
+    await mount(page, { range: 'all' });
+    const panel = await openFilters(page);
+    const axis = panel.getByTestId('rr-facet-trigger');
+    await expect(axis).toBeVisible();
+    // The chips are the values the capture's steps actually carry.
+    await expect(axis.locator('button.fc-chip').first()).toBeVisible();
+    // The column draws it, and clicking the cell filters by it -- which is
+    // what makes a step row readable without going back up to the panel.
+    const cell = page.getByTestId('rr-step').first().getByTestId('rr-step-trigger');
+    const value = (await cell.innerText()).trim();
+    expect(value.length).toBeGreaterThan(0);
+    await cell.click();
+    await expect(page.getByTestId('rr-filter-toggle')).toContainText('1');
+    // Every step still on screen is of that type.
+    for (const t of await page.getByTestId('rr-step-trigger').allInnerTexts()) {
+      expect(t.trim()).toBe(value);
+    }
+  });
+
+  test('the summary is prose on the left and buttons on the right', async ({ page }) => {
+    await mount(page, { range: 'all' });
+    // The narrative carries the totals; it must NOT restate the three numbers
+    // that are buttons, or neither panel reads as reliably clickable.
+    const facts = page.getByTestId('rr-summary-facts');
+    await expect(facts).toBeVisible();
+    const labels = await facts.locator('.f-l').allInnerTexts();
+    expect(labels).toContain('Run groups');
+    expect(labels).toContain('Devices');
+    expect(labels).toContain('Steps');
+    expect(labels).toContain('Automation actions');
+    expect(labels.join(' ')).not.toMatch(/failed|Exception/i);
+    // ZEROES ARE OMITTED. Nothing in the panel may read as a bare 0.
+    for (const n of await facts.locator('.f-n').allInnerTexts()) {
+      expect(n.trim()).not.toBe('0');
+    }
+    // And the three tiles are still there, still clickable.
+    await expect(page.getByTestId('kpi-progress')).toBeVisible();
+    await expect(page.getByTestId('kpi-steps-failed')).toBeVisible();
+    await expect(page.getByTestId('kpi-exceptions')).toBeVisible();
+  });
+
+  test('a step row says WHEN it ran, in one cell', async ({ page }) => {
+    await mount(page, {});
+    const when = page.getByTestId('rr-step').first().locator('.c-when');
+    // DD/MM HH:MM:SS - HH:MM:SS, the date spelled once for a same-day step.
+    await expect(when).toHaveText(/^\d\d\/\d\d \d\d:\d\d:\d\d - /);
+  });
+
+  test('ONE expand/collapse control, below the filters and above the rows', async ({ page }) => {
+    await mount(page, {});
+    const btn = page.getByTestId('rr-expand-all');
+    await expect(btn).toHaveText(/Expand\/Collapse All/);
+    // The retired per-view buttons are gone, not merely hidden.
+    await expect(page.getByTestId('rr-expand-all-runs')).toHaveCount(0);
+    await expect(page.getByTestId('rr-expand-all-devices')).toHaveCount(0);
+    // It sits after the filter panel in the document, which is what "always
+    // below the filters" means when the panel opens and closes above it.
+    await openFilters(page);
+    const order = await page.evaluate(() => {
+      const f = document.querySelector('[data-testid="rr-facets"]');
+      const b = document.querySelector('[data-testid="rr-expand-all"]');
+      return f.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? 'after' : 'before';
+    });
+    expect(order).toBe('after');
+
+    // State-driven, because the OPENING state is not fixed: autoExpand opens
+    // the newest run AND every failed one, and both fixture runs carry a
+    // failure -- so this page arrives fully expanded. The control is a toggle,
+    // and what is under test is that it flips and flips back, not which
+    // direction it happens to start in.
+    const runs = await page.getByTestId('rr-run').count();
+    const bodies = page.getByTestId('rr-run-body');
+    const openAtFirst = await bodies.count() < runs;
+    await btn.click();
+    await expect(bodies).toHaveCount(openAtFirst ? runs : 0);
+    await btn.click();
+    await expect(bodies).toHaveCount(openAtFirst ? 0 : runs);
+  });
+
+  test('the view switch sits with the title, not in the button cluster', async ({ page }) => {
+    await mount(page, {});
+    const inActions = page.locator('.rr-actions [data-testid="rr-layout-switch"]');
+    await expect(inActions).toHaveCount(0);
+    await expect(page.getByTestId('rr-layout-switch')).toBeVisible();
+  });
+
+  test('an action list the box will not serve costs the arrows, not the page', async ({ page }) => {
+    await mount(page, { __noActions: true });
+    await expect(page.getByTestId('rr-step').first()).toBeVisible();
+    await expect(page.getByTestId('rr-error')).toHaveCount(0);
+    // No id, no arrow -- an href that 404s reads as a broken widget.
+    await expect(page.getByTestId('rr-step-action-link')).toHaveCount(0);
   });
 
   test('the device grid carries the SAME filter panel as the runs view', async ({ page }) => {
@@ -450,7 +587,7 @@ test.describe('ztpRunReport', () => {
     // gives, and it must not be 0 either: this number is a sum over the done
     // flag, not a guess from any status.
     await mount(page, { __groupStatus: 'Complete' });
-    await expect(page.getByTestId('kpi-running')).toHaveText('9');
+    await expect(page.getByTestId('rr-fact-inFlight').locator('.f-n')).toHaveText('9');
     // ...and the runs are still Complete, because that is the group's own
     // status -- the two readings are independent on purpose.
     await expect(page.getByTestId('rr-run-verdict').first()).toHaveText('Complete');
@@ -459,8 +596,8 @@ test.describe('ztpRunReport', () => {
   test('the summary counts run groups done and running separately', async ({ page }) => {
     await mount(page, {});
     // One fixture run has reported all 6 declared steps, the other 5 of 6.
-    await expect(page.getByTestId('kpi-runs-done')).toHaveText('1');
-    await expect(page.getByTestId('kpi-runs-inprogress')).toHaveText('1');
+    await expect(page.getByTestId('rr-fact-runsDone').locator('.f-n')).toHaveText('1');
+    await expect(page.getByTestId('rr-fact-runsRunning').locator('.f-n')).toHaveText('1');
   });
 
   // -------------------------------------------------------------------------
@@ -666,10 +803,31 @@ test.describe('ztpRunReport', () => {
     expect(bodies).toHaveLength(4);
   });
 
-  test('the run row deep-links to its own record', async ({ page }) => {
+  test('the run row deep-links from an arrow beside its NAME', async ({ page }) => {
     await mount(page);
-    await expect(page.getByTestId('rr-run').first().getByTestId('rr-run-link'))
-      .toHaveAttribute('href', '/modules/view-panel/ztpf_run_groups/rg-uuid-1');
+    const link = page.getByTestId('rr-run').first().getByTestId('rr-run-link');
+    await expect(link).toHaveAttribute('href',
+      '/modules/view-panel/ztpf_run_groups/rg-uuid-1');
+    await expect(link).toHaveAttribute('title', 'Open Record');
+    // It sits inside the run-id span, next to the name -- not pinned to the
+    // far right of the row, a screen away from what it opens.
+    const inName = page.getByTestId('rr-run').first()
+      .locator('.run-id [data-testid="rr-run-link"]');
+    await expect(inName).toHaveCount(1);
+  });
+
+  test('every level of a step row has its own Open Record arrow', async ({ page }) => {
+    await mount(page);
+    const st = page.getByTestId('rr-step').first();
+    await expect(st.getByTestId('rr-step-link')).toHaveAttribute(
+      'href', /\/modules\/view-panel\/ztpf_device_automation_steps\//);
+    await expect(st.getByTestId('rr-step-device-link')).toHaveAttribute(
+      'href', /\/modules\/view-panel\/ztpf_devices\//);
+    await expect(st.getByTestId('rr-step-action-link')).toHaveAttribute(
+      'href', /\/modules\/view-panel\/ztpf_automation_actions\//);
+    for (const id of ['rr-step-link', 'rr-step-device-link', 'rr-step-action-link']) {
+      await expect(st.getByTestId(id)).toHaveAttribute('title', 'Open Record');
+    }
   });
 
   test('clicking a deep link does not also collapse the row it sits on', async ({ page, context }) => {
@@ -728,24 +886,47 @@ test.describe('ztpRunReport', () => {
     return text;
   }
 
-  test('CSV: devices exports the device view as filtered', async ({ page }) => {
-    // This replaced "CSV: runs", which exported the old run -> device tree.
-    // The device view IS that export's subject now, and it carries the two
-    // columns the row grew: the device's own status and its last run's clock.
+  /** The four sibling CSV buttons are ONE menu now, so every export test has
+   *  to open it first. That is the behaviour, not a detour: a menu entry that
+   *  cannot be reached is the same defect as a button wired to nothing. */
+  async function exportVia(page, testid) {
+    await page.getByTestId('rr-export').click();
+    await expect(page.getByTestId('rr-export-menu')).toBeVisible();
+    return downloadText(page, testid);
+  }
+
+  test('Export: Devices is one row per device, as filtered', async ({ page }) => {
     await mount(page, { layout: 'grid' });
-    const text = await downloadText(page, 'rr-csv-devices');
+    const text = await exportVia(page, 'rr-export-devices');
     const lines = text.trim().split('\r\n');
-    expect(lines[0]).toMatch(/^Device,Status,Last run group,Run started,Run completed/);
+    expect(lines[0]).toMatch(/^Device,Management IP,Platform,Firmware,Device status/);
     expect(text).toContain('fgt-branch-02');
     expect(text).toContain(NEWEST);
   });
 
-  test('CSV: steps exports the expanded step lists', async ({ page }) => {
+  test('Export: Run Groups summarises the dispatches on screen', async ({ page }) => {
     await mount(page);
-    const text = await downloadText(page, 'rr-csv-run-steps');
+    const text = await exportVia(page, 'rr-export-rungroups');
     expect(text.trim().split('\r\n')[0])
-      .toMatch(/^Run group,Device,Step,Step name,Automation action/);
+      .toMatch(/^Run group,Status,Verdict,Created,Completed,Devices/);
     expect(text).toContain(NEWEST);
+  });
+
+  test('Export: Steps reads EVERY run in the window, and its output text', async ({ page }) => {
+    // The point of the step sheet: only expanded runs have their steps
+    // fetched, so an export of what is on screen would hand back the one run
+    // that opened itself. It re-reads the window, then reads outputText in a
+    // second pass.
+    await mount(page);
+    const text = await exportVia(page, 'rr-export-steps');
+    const head = text.trim().split('\r\n')[0];
+    expect(head).toMatch(/^Run group,Device,Step #,Step name,Automation action,Action type/);
+    expect(head).toContain('Output text');
+    // Both runs, not just the auto-expanded one.
+    expect(text).toContain(NEWEST);
+    const groups = new Set(text.trim().split('\r\n').slice(1)
+      .map((l) => l.split(',')[0]).filter(Boolean));
+    expect(groups.size).toBeGreaterThan(1);
   });
 
   // -------------------------------------------------------------------------
@@ -967,7 +1148,7 @@ test.describe('ztpRunReport', () => {
   test('a facet chip narrows the list and the summary together', async ({ page }) => {
     await mount(page, { range: 'all' });
     await openFilters(page);
-    await expect(page.getByTestId('kpi-steps')).toContainText('30');
+    await expect(page.getByTestId('rr-fact-steps').locator('.f-n')).toHaveText('30');
     await page.getByTestId('rr-facet-status')
       .getByRole('button', { name: /^Fail/ }).first().click();
     // The summary above the list describes the list, ALWAYS -- a tile that
@@ -976,7 +1157,7 @@ test.describe('ztpRunReport', () => {
     // failed" tile directly above a chip that had narrowed the list to a run
     // with two failures. Both runs here contain a failure, so the run COUNT
     // is unchanged; every step number above it is not.
-    await expect(page.getByTestId('kpi-steps')).toContainText('2');
+    await expect(page.getByTestId('rr-fact-steps').locator('.f-n')).toHaveText('2');
     await expect(page.getByTestId('kpi-steps-failed')).toContainText('2');
     await expect(page.getByTestId('kpi-progress')).toContainText('0%');
   });

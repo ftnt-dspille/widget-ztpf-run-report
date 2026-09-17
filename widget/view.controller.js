@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1020DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1021DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,15 +17,21 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1020DevCtrl", ztpRunReport1020DevCtrl);
+    .controller("ztpRunReport1021DevCtrl", ztpRunReport1021DevCtrl);
 
-  ztpRunReport1020DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce"];
+  ztpRunReport1021DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce"];
 
-  function ztpRunReport1020DevCtrl($scope, config, $http, $window, $timeout, $q, $sce) {
+  function ztpRunReport1021DevCtrl($scope, config, $http, $window, $timeout, $q, $sce) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
     var GROUP_MODULE = "ztpf_run_groups";
+    // Read ONLY to turn an action NAME into the uuid its arrow links to. The
+    // fact cube knows actions by name (a groupby on a relation returns the
+    // name and nothing else), and a widget cannot deep-link to a name. It is a
+    // tiny module -- seventeen rows on the lab fleet -- so this is one cheap
+    // query rather than a relation the step aggregate cannot project anyway.
+    var ACTION_MODULE = "ztpf_automation_actions";
 
     $scope.config = angular.extend({}, {
       title: "ZTP Run Report",
@@ -71,8 +77,8 @@
     // different questions stacked on one screen, which is exactly how a KPI
     // tile came to read "0 failed" above a list with two failures in it.
     $scope.LAYOUTS = [
-      { id: "groups", label: "RunGroups",   hint: "Run group -> its steps" },
-      { id: "grid",   label: "Device Grid", hint: "Device -> the steps of its last run" }
+      { id: "groups", label: "Run Groups", hint: "Run group -> its steps" },
+      { id: "grid",   label: "Devices",    hint: "Device -> the steps of its last run" }
     ];
     var LAYOUT_IDS = ["groups", "grid"];
     // Runs is the default because a ZTP device is almost never interesting on
@@ -126,6 +132,10 @@
       { id: "tag",       label: "Tag",              hint: "Tags on the run groups in this window" },
       { id: "device",    label: "Device",           hint: "Every device that appears in these runs" },
       { id: "action",    label: "Automation action", hint: "The action behind each step" },
+      // The step's triggerKey: what KIND of automation it was. An action is a
+      // sequence of steps of several kinds, so this axis finds every firmware
+      // push across the actions that merely contain one.
+      { id: "trigger",   label: "Automation action type", hint: "The trigger key on the step" },
       { id: "status",    label: "Step status",      hint: "How the step ended" },
       { id: "exception", label: "Step exception",   hint: "Whether the step's output was clean" }
     ];
@@ -243,9 +253,10 @@
       "openGroup", "openDevice", "phases", "phaseState", "phaseError",
       "verdictFilter", "tagFilter", "filter", "range",
       "facet", "vocab", "facetOpen", "facetsShown", "runs", "runsView", "summary",
-      "verdictLine", "stepRows", "stepState", "stepError",
+      "verdictLine", "summaryLines", "stepRows", "stepState", "stepError",
       "deviceGrid", "openDeviceRow", "deviceStepIndex", "layout",
-      "openStep", "stepDoc", "stepDocState", "stepDocHtml_", "stepDocRaw"];
+      "openStep", "stepDoc", "stepDocState", "stepDocHtml_", "stepDocRaw",
+      "actionIds", "deviceIds"];
 
     function snapshot() {
       var box = { at: Date.now(), data: {} };
@@ -352,6 +363,7 @@
       { operator: "groupby", field: "ztpfRunGroups.name", alias: "grp" },
       { operator: "groupby", field: "ztpfDevices.name", alias: "device" },
       { operator: "groupby", field: "ztpfAutomationActions.name", alias: "action" },
+      { operator: "groupby", field: "triggerKey", alias: "trigger" },
       // status is the OUTCOME; queueStatus is the worker-queue state, which is
       // routinely left at Running on a finished step. Both are fetched so the
       // outcome can be preferred and the queue state can still answer for a
@@ -392,6 +404,7 @@
       { operator: "groupby", field: "stepNumber", alias: "stepNumber" },
       { operator: "groupby", field: "name", alias: "step" },
       { operator: "groupby", field: "ztpfAutomationActions.name", alias: "action" },
+      { operator: "groupby", field: "triggerKey", alias: "trigger" },
       { operator: "groupby", field: "status.itemValue", alias: "status" },
       { operator: "groupby", field: "queueStatus.itemValue", alias: "queueStatus" },
       { operator: "groupby", field: "outputStatus.itemValue", alias: "exception" },
@@ -660,6 +673,11 @@
       }
       return $q.all({
         devices: query(DEVICE_MODULE, DEVICE_FIELDS, 500),
+        actions: query(ACTION_MODULE, ["name", "uuid"], 500)
+          // An action list the box will not serve costs the ARROWS, not the
+          // page: every number here comes from the fact cube, so a failure
+          // means those links are absent rather than dead.
+          .catch(function () { return []; }),
         stepAgg: aggregate(STEP_MODULE, STEP_AGGREGATES, AGG_LIMIT),
         facts: aggregate(STEP_MODULE, FACT_AGGREGATES, AGG_LIMIT, rangeFilters()),
         failures: failedSteps(Number($scope.config.stepPage) || 1000),
@@ -684,6 +702,16 @@
       // columns the fact cube cannot carry -- the device's own status
       // picklist above all.
       $scope.allDeviceRecords = res.devices || [];
+      // name -> uuid, for the arrow beside an automation action.
+      var actionIds = {};
+      (res.actions || []).forEach(function (a) {
+        if (a && a.name && a.uuid) actionIds[a.name] = a.uuid;
+      });
+      $scope.actionIds = actionIds;
+      $scope.deviceIds = {};
+      (res.devices || []).forEach(function (d) {
+        if (d && d.name && d.uuid) $scope.deviceIds[d.name] = d.uuid;
+      });
       $scope.groups = groupRows.slice(0, Number($scope.config.runGroupLimit) || 25);
       // The hierarchy is a RESHAPE of the same aggregate, not a second fetch --
       // the cube is already grouped by {device, group, status}. See
@@ -840,6 +868,9 @@
       // -- there is no second source for it to drift from.
       $scope.runsView = R.filterRunGroups($scope.runs || [], $scope.facet, $scope.filter.q);
       $scope.summary = R.runSummary($scope.runsView);
+      // Precomputed, never called from an ng-repeat expression: summaryLines
+      // builds a fresh array, and a fresh array per digest is $rootScope:infdig.
+      $scope.summaryLines = R.summaryLines($scope.summary);
       $scope.verdictLine = R.runVerdictLine($scope.runsView, $scope.summary);
       // An open run's step list is narrowed by the same chips, so the rows
       // under a run are the rows you asked for rather than the whole run with
@@ -1204,6 +1235,22 @@
       if ($scope.openGroup[g.name]) loadGroupSteps(g);
       snapshot();
     };
+    /** Expand or collapse EVERYTHING in whichever view is on screen. One
+     *  control, one label, because two buttons that each said "Expand all" and
+     *  never said "collapse" made the second click look like a no-op. The verb
+     *  follows the state: anything shut means the next click opens. */
+    $scope.expandAllOpen = function () {
+      if ($scope.isLayout("grid")) {
+        return ($scope.deviceGrid || []).some(function (d) {
+          return !$scope.openDeviceRow[d.name];
+        });
+      }
+      return ($scope.runsView || []).some(function (g) { return !$scope.openGroup[g.name]; });
+    };
+    $scope.expandCollapseAll = function () {
+      if ($scope.isLayout("grid")) $scope.expandAllDevices();
+      else $scope.expandAllGroups();
+    };
     $scope.expandAllGroups = function () {
       var rows = $scope.isLayout("groups") ? ($scope.runsView || []) : ($scope.treeView || []);
       var open = rows.some(function (g) { return !$scope.openGroup[g.name]; });
@@ -1295,6 +1342,18 @@
       return id ? "/modules/view-panel/" + module + "/" + id : "";
     }
     $scope.deviceUrl = function (d) { return recordUrl(DEVICE_MODULE, d && d.uuid); };
+    /** The arrows on a STEP row resolve by NAME, because that is all the fact
+     *  cube carries: a `groupby` on a relation returns the related record's
+     *  name as a scalar and no id at all. The name -> uuid maps are built once
+     *  per load from the two small record fetches. A name with no id gets NO
+     *  arrow rather than a dead one -- an href that 404s reads as a broken
+     *  widget, an absent one reads as a record we did not fetch. */
+    $scope.deviceUrlByName = function (name) {
+      return recordUrl(DEVICE_MODULE, ($scope.deviceIds || {})[name]);
+    };
+    $scope.actionUrlByName = function (name) {
+      return recordUrl(ACTION_MODULE, ($scope.actionIds || {})[name]);
+    };
     $scope.groupUrl = function (g) { return recordUrl(GROUP_MODULE, g && g.uuid); };
     $scope.stepUrl = function (p) { return recordUrl(STEP_MODULE, p && p.uuid); };
     /** Open a record. Takes the click event so the row's own expand handler
@@ -1338,27 +1397,142 @@
       return "ztp-" + kind + "-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) +
              "-" + p(d.getHours()) + p(d.getMinutes()) + "." + ext;
     }
-    $scope.exportDevicesCsv = function () {
-      download(stampName("devices", "csv"), R.csvDevices($scope.devices));
+    // ---- the export menu -------------------------------------------------
+    /** Four sibling CSV buttons plus a PDF was five controls competing with
+     *  Refresh and the view switch for the top-right corner, and "CSV: run
+     *  steps" next to "CSV: steps" was a distinction nobody could read at a
+     *  glance. One Export control, three destinations, stated as what they are
+     *  ABOUT rather than as file formats. */
+    $scope.exportOpen = false;
+    $scope.toggleExport = function ($event) {
+      if ($event) $event.stopPropagation();
+      $scope.exportOpen = !$scope.exportOpen;
     };
-    /** The device view, exactly as filtered. */
+    $scope.closeExport = function () { $scope.exportOpen = false; };
+    // A menu that stays open behind the click that dismissed it is the classic
+    // half-finished dropdown; the overlay below it catches the outside click.
+    $scope.exportBusy = false;
+    $scope.exportNote = "";
+
+    // The menu is Run Groups, Devices and Steps, and nothing else reaches
+    // download() any more. The four earlier entry points -- the flat device
+    // CSV, the failures-only CSV, the run -> device tree CSV, and the
+    // on-screen-only step CSV -- are gone rather than left as unreachable
+    // methods: three of them exported shapes no view still draws, and an
+    // export nothing can invoke is indistinguishable from a broken button the
+    // day someone wires it back up. R.csvDevices / R.csvFailures /
+    // R.csvGroupDevices / R.csvRunSteps remain in the module, tested, for
+    // whoever wants one back.
+    /** DEVICES, summarised -- one row per device on screen, no step detail. */
     $scope.exportDeviceGridCsv = function () {
+      $scope.closeExport();
       download(stampName("devices", "csv"), R.csvDeviceGrid($scope.deviceGrid));
     };
-    $scope.exportFailuresCsv = function () {
-      download(stampName("failures", "csv"), R.csvFailures($scope.devices));
-    };
-    $scope.exportGroupDevicesCsv = function () {
-      download(stampName("runs", "csv"), R.csvGroupDevices($scope.treeView));
-    };
-    /** The expanded step lists, exactly as filtered. Only runs that are OPEN
-     *  have their steps fetched, so this exports what is on screen rather
-     *  than silently firing a query per run in the window. */
-    $scope.exportRunStepsCsv = function () {
-      download(stampName("run-steps", "csv"), R.csvRunSteps($scope.runsView));
-    };
+    /** RUN GROUPS, summarised -- one row per dispatch ON SCREEN.
+     *
+     *  `runsView`, not `groups`: the filtered rows carry the counts the page is
+     *  showing, while `groups` is the unfiltered fetch. An export that
+     *  disagrees with the page it was taken from is the same defect as a
+     *  summary that does. */
     $scope.exportRunGroupsCsv = function () {
-      download(stampName("rungroups", "csv"), R.csvRunGroups($scope.groups));
+      $scope.closeExport();
+      download(stampName("rungroups", "csv"), R.csvRunGroupsView($scope.runsView));
+    };
+
+    // ---- the STEP export --------------------------------------------------
+    /** One row per step, with the run group and the device as COLUMNS -- the
+     *  opposite of the two summaries above, and pivotable on either.
+     *
+     *  It cannot use what is on screen. Only EXPANDED runs have their steps
+     *  fetched, so exporting `runsView` would silently hand back the two runs
+     *  someone happened to open. This fetches every step of every run in the
+     *  filtered window in ONE aggregate, then applies the same chips the list
+     *  applies, so the sheet is exactly what the filters describe.
+     *
+     *  `outputText` then rides a SECOND pass, chunked by uuid. It is a document
+     *  per step -- the same field family that made the unprojected step fetch
+     *  14 MB -- so it is never part of the list query, only of an export the
+     *  user asked for by name.
+     */
+    var EXPORT_STEP_AGGREGATES = [{ operator: "groupby", field: "ztpfRunGroups.name", alias: "grp" }]
+      .concat(GROUP_STEP_AGGREGATES);
+    // Chunked because a uuid list is a URL-sized thing even in a POST body, and
+    // a 1200-step window in one filter is how an endpoint starts returning 500s.
+    var TEXT_CHUNK = 150;
+
+    function fetchStepsForRuns(names) {
+      if (!names.length) return $q.when([]);
+      var url = "/api/query/" + STEP_MODULE + "?$limit=5000";
+      return $http.post(url, {
+        logic: "AND",
+        filters: [{ field: "ztpfRunGroups.name", operator: "in", value: names }],
+        aggregates: EXPORT_STEP_AGGREGATES
+      }).then(function (resp) {
+        var d = (resp && resp.data) || {};
+        return d["hydra:member"] || (angular.isArray(d) ? d : []);
+      });
+    }
+
+    function fetchStepText(uuids) {
+      var chunks = [];
+      for (var i = 0; i < uuids.length; i += TEXT_CHUNK) {
+        chunks.push(uuids.slice(i, i + TEXT_CHUNK));
+      }
+      return $q.all(chunks.map(function (c) {
+        return $http.post("/api/query/" + STEP_MODULE + "?$limit=" + c.length, {
+          logic: "AND",
+          filters: [{ field: "uuid", operator: "in", value: c }],
+          __selectFields: ["uuid", "outputText"]
+        }).then(function (resp) {
+          var d = (resp && resp.data) || {};
+          return d["hydra:member"] || (angular.isArray(d) ? d : []);
+        // One failed chunk costs that chunk's text column, not the export.
+        }).catch(function () { return []; });
+      })).then(function (lists) {
+        var by = {};
+        lists.forEach(function (rows) {
+          rows.forEach(function (r) { if (r && r.uuid) by[r.uuid] = r.outputText || ""; });
+        });
+        return by;
+      });
+    }
+
+    $scope.exportStepsCsv = function () {
+      $scope.closeExport();
+      if ($scope.exportBusy) return;
+      var names = ($scope.runsView || []).map(function (g) { return g.name; });
+      if (!names.length) return;
+      $scope.exportBusy = true;
+      $scope.exportNote = "Collecting steps...";
+      fetchStepsForRuns(names).then(function (raw) {
+        // Stamped with their run group, then narrowed by the SAME chips the
+        // list applies -- R.filterStepRows is the one the run rows go through.
+        var byGroup = {};
+        (raw || []).forEach(function (r) {
+          var g = (r && r.grp) || "";
+          (byGroup[g] = byGroup[g] || []).push(r);
+        });
+        var rows = [];
+        Object.keys(byGroup).forEach(function (g) {
+          R.filterStepRows(R.groupStepRows(byGroup[g]), $scope.facet, $scope.filter.q)
+            .forEach(function (st) { st.group = g; rows.push(st); });
+        });
+        if (!rows.length) {
+          $scope.exportBusy = false; $scope.exportNote = "";
+          return;
+        }
+        $scope.exportNote = "Reading " + rows.length + " step outputs...";
+        var ids = rows.map(function (r) { return r.uuid; })
+                      .filter(function (u) { return !!u; });
+        return fetchStepText(ids).then(function (text) {
+          download(stampName("steps", "csv"), R.csvSteps(rows, text));
+          $scope.exportBusy = false; $scope.exportNote = "";
+        });
+      }).catch(function (err) {
+        $scope.exportBusy = false;
+        $scope.exportNote = "";
+        $scope.refreshError = "Step export failed (" + describe(err) + ").";
+      });
     };
 
     // ---- PDF export ------------------------------------------------------
@@ -1368,6 +1542,7 @@
     // does not own. Building the document gives us exactly the report, on white,
     // with page breaks where they belong.
     $scope.exportPdf = function () {
+      $scope.closeExport();
       var win = $window.open("", "_blank", "width=1100,height=800,menubar=yes");
       if (!win) {
         // Popup blocked. Say so -- a silently dead button is the defect the
@@ -1390,101 +1565,133 @@
     }
     $scope._esc = esc;
 
+    /** THE PDF IS THE DASHBOARD, ON WHITE.
+     *
+     *  It used to be a different report altogether -- a device-first roll-up
+     *  with a donut, a failures table and a device table, none of which is on
+     *  the screen it was printed from. A printed report that disagrees with
+     *  the page that produced it is worse than no print button: the numbers
+     *  differ (the old KPI strip counted devices in their latest run, while
+     *  the page counts device-runs in the filtered window) and there is
+     *  nothing on the paper to tell you which one you are holding.
+     *
+     *  So it follows the page: the same narrative summary, the same three
+     *  numbers, the filter state spelled out, and then whichever view is on
+     *  screen with the steps under each row -- run groups, or devices. */
     function printableHtml() {
-      var k = $scope.kpi || {};
+      var s = $scope.summary || {};
       var when = ($scope.generatedAt || new Date()).toLocaleString();
+      var groupsView = $scope.isLayout("groups");
       var h = [];
       h.push('<!DOCTYPE html><html><head><meta charset="utf-8">');
       h.push("<title>" + esc($scope.config.title) + "</title><style>");
       h.push(PRINT_CSS);
       h.push("</style></head><body>");
       h.push('<div class="hdr"><h1>' + esc($scope.config.title) + "</h1>");
-      h.push('<div class="sub">ZTP fleet report &middot; generated ' + esc(when));
-      if ($scope.anyFilter()) h.push(" &middot; filtered view");
-      h.push("</div></div>");
+      h.push('<div class="sub">' + esc(groupsView ? "Run groups" : "Devices") +
+             " &middot; last " + esc($scope.rangeLabel()) +
+             " &middot; generated " + esc(when) + "</div></div>");
       if ($scope.truncated) h.push('<div class="warn">' + esc($scope.truncated) + "</div>");
 
-      // KPI strip
+      // The filter, in words. A printed sheet has no chips to look at, so a
+      // filtered export that does not say what it excluded is a sheet nobody
+      // can safely forward.
+      var bits = [];
+      if ($scope.filter.q) bits.push('search "' + $scope.filter.q + '"');
+      FACET_IDS.forEach(function (id) {
+        var picked = Object.keys($scope.facet[id] || {});
+        if (!picked.length) return;
+        var f = $scope.FACETS.filter(function (x) { return x.id === id; })[0];
+        bits.push((f ? f.label : id) + ": " + picked.join(", "));
+      });
+      h.push('<div class="filters">' +
+             (bits.length ? "Filtered by " + esc(bits.join(" &middot; ")) : "No filters -- every run in the window") +
+             "</div>");
+
+      // The summary band, in the same two halves the screen uses.
+      h.push('<div class="top">');
+      if ($scope.verdictLine) {
+        h.push('<div class="headline lvl-' + esc($scope.verdictLine.level) + '">' +
+               "<b>" + esc($scope.verdictLine.text) + "</b>");
+        if ($scope.verdictLine.detail) h.push("<div>" + esc($scope.verdictLine.detail) + "</div>");
+        h.push('<ul class="facts">');
+        ($scope.summaryLines || []).forEach(function (l) {
+          h.push("<li><span>" + esc(l.label) + "</span><b>" + esc(l.value) + "</b></li>");
+        });
+        h.push("</ul></div>");
+      }
       h.push('<div class="kpis">');
-      // Device-first, exactly as the screen reads. A printed report that leads
-      // with a step-level success rate contradicts the widget it came from --
-      // and flatters the fleet, because a failing device still completes most
-      // of its steps on the way to failing.
-      [["Devices", k.devices], ["Failed", k.devicesFailed],
-       ["In progress", k.devicesRunning], ["Queued", k.devicesPending],
-       ["Devices complete", (k.deviceSuccessRate || 0) + "%"],
-       ["Run groups", k.runGroups],
-       ["Avg run time", k.avgRuntime || "--"]].forEach(function (p) {
+      [["Steps complete", (s.percent || 0) + "%"],
+       ["Steps failed", s.failed || 0],
+       ["Exceptions", s.exceptions || 0]].forEach(function (p) {
         h.push('<div class="kpi"><div class="n">' + esc(p[1]) + '</div><div class="l">' +
                esc(p[0]) + "</div></div>");
       });
-      h.push("</div>");
+      h.push("</div></div>");
 
-      // Status mix, redrawn as the same donut the screen shows.
-      if ($scope.verdictDonut && $scope.verdictDonut.total) {
-        h.push('<div class="panel"><h2>Device outcome</h2><div class="mix">');
-        h.push('<svg width="180" height="180" viewBox="0 0 180 180">');
-        $scope.verdictDonut.arcs.forEach(function (a) {
-          h.push('<path d="' + a.d + '" fill="' + a.color + '"' +
-                 (a.full ? ' fill-rule="evenodd"' : "") + "></path>");
+      function stepTable(rows, withDevice) {
+        if (!rows || !rows.length) return;
+        h.push("<table><thead><tr>" + (withDevice ? "<th>Device</th>" : "") +
+               "<th>#</th><th>Step name</th><th>Automation action</th>" +
+               "<th>Action type</th><th>Status</th><th>Output status</th>" +
+               "<th>Started - stopped</th><th>Time</th></tr></thead><tbody>");
+        rows.forEach(function (st) {
+          h.push('<tr class="' + (st.bad ? "bad" : (st.flagged ? "warnrow" : "")) + '">' +
+                 (withDevice ? "<td>" + esc(st.device) + "</td>" : "") +
+                 "<td>" + esc(st.stepNumber) + "</td><td>" + esc(st.name) +
+                 "</td><td>" + esc(st.action) + "</td><td>" + esc(st.trigger) +
+                 "</td><td>" + esc(st.status) + "</td><td>" + esc(st.exception) +
+                 "</td><td>" + esc(st.when || "--") + "</td><td>" +
+                 esc(st.seconds ? R.humanSeconds(st.seconds) : "--") + "</td></tr>");
+          // The message the exception status is asking you to read. On screen
+          // it is a hover; on paper a hover is nothing at all.
+          if (st.message && st.flagged) {
+            h.push('<tr class="msg"><td colspan="' + (withDevice ? 9 : 8) +
+                   '">' + esc(st.message) + "</td></tr>");
+          }
         });
-        h.push("</svg><ul class=\"legend\">");
-        $scope.verdictSlices.forEach(function (s) {
-          h.push('<li><span class="sw" style="background:' + s.color + '"></span>' +
-                 esc(s.label) + " <b>" + s.value + "</b></li>");
-        });
-        h.push("</ul></div></div>");
+        h.push("</tbody></table>");
       }
 
-      // Failures first: this is the reason the report gets printed.
-      if ($scope.failures && $scope.failures.length) {
-        h.push('<div class="panel"><h2>Failures (' + $scope.failures.length + ")</h2>");
-        h.push('<table><thead><tr><th>Device</th><th>Run group</th><th>Step</th>' +
-               "<th>Name</th><th>Trigger</th><th>Message</th><th>When</th></tr></thead><tbody>");
-        $scope.failures.forEach(function (f) {
-          h.push("<tr><td>" + esc(f.device) + "</td><td>" + esc(f.group) + "</td><td>" +
-                 esc(f.stepNumber) + "</td><td>" + esc(f.name) + "</td><td>" +
-                 esc(f.triggerKey) + "</td><td>" + esc(f.message || "--") + "</td><td>" +
-                 esc($scope.stamp(f.when)) + "</td></tr>");
+      if (groupsView) {
+        ($scope.runsView || []).forEach(function (g) {
+          h.push('<div class="row"><div class="rowhead ' + esc(g.verdict) + '">');
+          h.push("<b>" + esc(g.name) + "</b> <span>" + esc($scope.stamp(g.createDate)) +
+                 "</span> <em>" + esc($scope.verdictLabel(g.verdict)) + "</em>");
+          h.push("<span>" + (g.progress.complete) + "/" + (g.progress.total) +
+                 " steps &middot; " + g.progress.percent + "%" +
+                 (g.steps.failed ? " &middot; " + g.steps.failed + " failed" : "") +
+                 (g.steps.exceptions ? " &middot; " + g.steps.exceptions + " exc" : "") +
+                 "</span></div>");
+          stepTable($scope.stepsFor(g), true);
+          h.push("</div>");
         });
-        h.push("</tbody></table></div>");
+        if (!($scope.runsView || []).length) {
+          h.push('<div class="panel ok"><p>No run group matches the current filters.</p></div>');
+        }
       } else {
-        h.push('<div class="panel ok"><h2>No failures</h2>' +
-               "<p>Every step in scope reached a non-failed state.</p></div>");
-      }
-
-      // Devices
-      h.push('<div class="panel"><h2>Devices (' + $scope.devices.length + ")</h2>");
-      h.push("<table><thead><tr><th>Device</th><th>Mgmt IP</th><th>Platform</th>" +
-             "<th>Firmware</th><th>Run group</th><th>State</th><th>Steps</th>" +
-             "<th>OK</th><th>Fail</th><th>Rate</th><th>Time</th></tr></thead><tbody>");
-      $scope.devices.forEach(function (r) {
-        h.push('<tr class="' + (r.failed ? "bad" : "") + '"><td><b>' + esc(r.name) +
-               "</b></td><td>" + esc(r.managementIP) + "</td><td>" + esc(r.platform) +
-               "</td><td>" + esc(r.firmware) + "</td><td>" + esc(r.shownGroup) +
-               "</td><td>" + esc(r.verdict) + "</td><td>" + r.total + "</td><td>" +
-               r.complete + "</td><td>" + r.failed + "</td><td>" + r.successRate +
-               "%</td><td>" + esc(R.humanSeconds(r.seconds)) + "</td></tr>");
-      });
-      h.push("</tbody></table></div>");
-
-      // Run groups
-      if ($scope.config.showRunGroups && $scope.groups.length) {
-        h.push('<div class="panel"><h2>Recent run groups (' + $scope.groups.length + ")</h2>");
-        h.push("<table><thead><tr><th>Run group</th><th>Created</th><th>Devices</th>" +
-               "<th>Steps</th><th>Complete</th><th>Failed</th><th>Runtime</th></tr></thead><tbody>");
-        $scope.groups.forEach(function (g) {
-          h.push('<tr class="' + (g.failed ? "bad" : "") + '"><td>' + esc(g.name) +
-                 "</td><td>" + esc($scope.stamp(g.createDate)) + "</td><td>" +
-                 g.totalDevices + "</td><td>" + g.totalSteps + "</td><td>" +
-                 g.percent + "%</td><td>" + g.failed + "</td><td>" +
-                 esc(g.runtime || "--") + "</td></tr>");
+        ($scope.deviceGrid || []).forEach(function (d) {
+          h.push('<div class="row"><div class="rowhead ' + esc(d.verdict) + '">');
+          h.push("<b>" + esc(d.name) + "</b> <span>" + esc(d.managementIP || "--") +
+                 (d.platform ? " &middot; " + esc(d.platform) : "") + "</span>" +
+                 (d.status ? " <em>" + esc(d.status) + "</em>" : "") +
+                 " <em>" + esc($scope.verdictLabel(d.verdict)) + "</em>");
+          h.push("<span>" + d.steps + " steps &middot; " + esc(d.lastRun) + " &middot; " +
+                 esc($scope.stamp(d.lastRunStartedAt)) + " &rarr; " +
+                 esc(d.lastRunFinishedAt ? $scope.stamp(d.lastRunFinishedAt) : "running") +
+                 "</span></div>");
+          stepTable($scope.deviceStepsFor(d), false);
+          h.push("</div>");
         });
-        h.push("</tbody></table></div>");
+        if (!($scope.deviceGrid || []).length) {
+          h.push('<div class="panel ok"><p>No device matches the current filters.</p></div>');
+        }
       }
 
-      h.push('<div class="foot">Generated by the ZTP Run Report widget &middot; ' +
-             esc(when) + "</div>");
+      // Only EXPANDED rows have their steps fetched, so a printed sheet that
+      // silently omitted the rest would read as a run with no steps in it.
+      h.push('<div class="foot">Steps are listed for the rows that were expanded on screen. ' +
+             'Generated by the ZTP Run Report widget &middot; ' + esc(when) + "</div>");
       h.push("</body></html>");
       return h.join("");
     }
@@ -1493,39 +1700,53 @@
     // Light theme only, on purpose: this document exists to become a PDF, and
     // a dark dashboard prints as a wall of toner.
     var PRINT_CSS = [
-      "@page{margin:14mm}",
+      "@page{margin:12mm}",
       "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;",
-      "color:#1f2430;background:#fff;margin:0;padding:22px;font-size:12px;line-height:1.5}",
-      ".hdr{border-bottom:3px solid #0e7490;padding-bottom:10px;margin-bottom:18px}",
-      ".hdr h1{margin:0 0 3px;font-size:20px;color:#0e7490}",
+      "color:#1f2430;background:#fff;margin:0;padding:18px;font-size:11px;line-height:1.45}",
+      ".hdr{border-bottom:3px solid #0e7490;padding-bottom:8px;margin-bottom:12px}",
+      ".hdr h1{margin:0 0 3px;font-size:19px;color:#0e7490}",
       ".hdr .sub{font-size:11px;color:#6b7280}",
-      ".warn{background:#fff7ed;border:1px solid #fdba74;color:#9a3412;padding:8px 12px;",
-      "border-radius:4px;margin-bottom:14px;font-size:11px}",
-      ".kpis{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px}",
-      ".kpi{flex:1;min-width:104px;border:1px solid #e5e7eb;border-radius:6px;padding:10px 12px;",
-      "background:#f9fafb}",
-      ".kpi .n{font-size:22px;font-weight:700;line-height:1}",
-      ".kpi .l{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280;margin-top:4px}",
-      ".panel{margin-bottom:20px;page-break-inside:avoid}",
-      ".panel h2{font-size:13px;margin:0 0 8px;padding-bottom:5px;border-bottom:1px solid #e5e7eb;",
-      "color:#374151;text-transform:uppercase;letter-spacing:.05em}",
-      ".panel.ok{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:12px}",
-      ".panel.ok h2{border:0;color:#15803d;margin:0}",
-      ".panel.ok p{margin:2px 0 0;color:#166534}",
-      ".mix{display:flex;align-items:center;gap:24px}",
-      ".legend{list-style:none;margin:0;padding:0;columns:2;font-size:11px}",
-      ".legend li{margin:3px 0;break-inside:avoid}",
-      ".sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}",
-      "table{border-collapse:collapse;width:100%;font-size:11px}",
-      "th,td{border:1px solid #e5e7eb;padding:5px 8px;text-align:left;vertical-align:top}",
-      "th{background:#f3f4f6;font-weight:600;font-size:10px;text-transform:uppercase;",
+      ".warn{background:#fff7ed;border:1px solid #fdba74;color:#9a3412;padding:7px 10px;",
+      "border-radius:4px;margin-bottom:10px}",
+      ".filters{font-size:10px;color:#6b7280;margin-bottom:12px}",
+      ".top{display:flex;gap:12px;margin-bottom:16px;align-items:stretch}",
+      ".headline{flex:1;border:1px solid #e5e7eb;border-left:4px solid #9ca3af;",
+      "border-radius:6px;padding:10px 12px;background:#f9fafb}",
+      ".headline b{font-size:14px}",
+      ".headline.lvl-failed{border-left-color:#dc2626}",
+      ".headline.lvl-running{border-left-color:#0284c7}",
+      ".headline.lvl-exception{border-left-color:#d97706}",
+      ".headline.lvl-healthy{border-left-color:#16a34a}",
+      ".facts{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:4px 18px}",
+      ".facts li{font-size:10px;color:#6b7280}",
+      ".facts li b{margin-left:5px;color:#1f2430;font-size:11px}",
+      ".kpis{display:flex;gap:8px}",
+      ".kpi{min-width:92px;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;",
+      "background:#f9fafb;text-align:center}",
+      ".kpi .n{font-size:20px;font-weight:700;line-height:1}",
+      ".kpi .l{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280;margin-top:3px}",
+      ".row{margin-bottom:12px;page-break-inside:avoid}",
+      ".rowhead{background:#f3f4f6;border-left:3px solid #9ca3af;padding:5px 9px;",
+      "border-radius:3px 3px 0 0;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}",
+      ".rowhead b{font-size:12px}",
+      ".rowhead span{font-size:10px;color:#6b7280}",
+      ".rowhead em{font-style:normal;font-size:9px;text-transform:uppercase;",
+      "letter-spacing:.05em;color:#4b5563}",
+      ".rowhead.failed{border-left-color:#dc2626;background:#fef2f2}",
+      ".rowhead.running{border-left-color:#0284c7}",
+      ".rowhead.exception{border-left-color:#d97706;background:#fffbeb}",
+      ".rowhead.healthy{border-left-color:#16a34a}",
+      ".panel.ok{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:10px}",
+      "table{border-collapse:collapse;width:100%;font-size:10px}",
+      "th,td{border:1px solid #e5e7eb;padding:4px 7px;text-align:left;vertical-align:top}",
+      "th{background:#f9fafb;font-weight:600;font-size:9px;text-transform:uppercase;",
       "letter-spacing:.04em;color:#4b5563}",
-      "tr:nth-child(even) td{background:#fafafa}",
       "tr.bad td{background:#fef2f2}",
-      "tr.bad td:first-child{border-left:3px solid #dc2626}",
-      ".foot{margin-top:24px;padding-top:8px;border-top:1px solid #e5e7eb;font-size:10px;",
+      "tr.warnrow td{background:#fffbeb}",
+      "tr.msg td{background:#fffbeb;color:#92400e;font-style:italic}",
+      ".foot{margin-top:18px;padding-top:7px;border-top:1px solid #e5e7eb;font-size:9px;",
       "color:#9ca3af;text-align:center}",
-      "@media print{body{padding:0}.panel{page-break-inside:avoid}}"
+      "@media print{body{padding:0}.row{page-break-inside:avoid}}"
     ].join("");
 
     // ---- init ------------------------------------------------------------
