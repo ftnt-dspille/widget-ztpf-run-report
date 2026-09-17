@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1021DevCtrl";
+const CTRL_NAME = "ztpRunReport1022DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -2229,5 +2229,139 @@ describe("ONE expand/collapse control", () => {
     expect($scope.deviceGrid.every((d) => $scope.isDeviceRowOpen(d))).toBe(true);
     $scope.expandCollapseAll();
     expect($scope.deviceGrid.every((d) => !$scope.isDeviceRowOpen(d))).toBe(true);
+  });
+});
+
+// =========================================================================
+// 1.0.22 -- the export menu is opaque in the HOST's theme, not the browser's.
+// =========================================================================
+describe("the export menu adopts the host's own surface colour", () => {
+  /** Put a themed ancestor around wherever the widget root ends up, the way a
+   *  FortiSOAR dashboard tile does. */
+  function themedHost(color) {
+    const tile = document.createElement("div");
+    tile.style.backgroundColor = color;
+    const root = document.createElement("div");
+    root.className = "ztp-rr";
+    tile.appendChild(root);
+    document.body.appendChild(tile);
+    return { tile, root, cleanup: () => document.body.removeChild(tile) };
+  }
+
+  afterEach(() => {
+    document.querySelectorAll(".ztp-rr").forEach((n) => {
+      if (n.parentNode && n.parentNode.parentNode === document.body) {
+        document.body.removeChild(n.parentNode);
+      }
+    });
+  });
+
+  test("it takes the colour of the first ancestor that actually paints one", () => {
+    // The steel theme is dark. The menu must come out dark, and it can only
+    // learn that by measuring what it is sitting on.
+    const host = themedHost("rgb(24, 30, 38)");
+    const { $scope } = boot({});
+    $scope._adoptHostSurface();
+    expect(host.root.style.getPropertyValue("--rr-pop")).toBe("rgb(24, 30, 38)");
+    host.cleanup();
+  });
+
+  test("a transparent parent is skipped for the one above it", () => {
+    // Widget roots sit inside a stack of layout divs that paint nothing; the
+    // first ANCESTOR WITH A COLOUR is the answer, not the first ancestor.
+    const host = themedHost("rgb(250, 250, 250)");
+    const spacer = document.createElement("div");
+    host.root.parentNode.replaceChild(spacer, host.root);
+    spacer.appendChild(host.root);
+    const { $scope } = boot({});
+    $scope._adoptHostSurface();
+    expect(host.root.style.getPropertyValue("--rr-pop")).toBe("rgb(250, 250, 250)");
+    host.cleanup();
+  });
+
+  test("nothing to measure leaves the property UNSET, for the CSS fallback", () => {
+    // Set to something wrong would be worse than not set: the stylesheet's
+    // scrim is legible either way, a white value on a dark theme is not.
+    const root = document.createElement("div");
+    root.className = "ztp-rr";
+    document.body.appendChild(root);
+    const { $scope } = boot({});
+    $scope._adoptHostSurface();
+    expect(root.style.getPropertyValue("--rr-pop")).toBe("");
+    document.body.removeChild(root);
+  });
+
+  test("two tiles on one board each get their own", () => {
+    const a = themedHost("rgb(24, 30, 38)");
+    const b = themedHost("rgb(255, 255, 255)");
+    const { $scope } = boot({});
+    $scope._adoptHostSurface();
+    expect(a.root.style.getPropertyValue("--rr-pop")).toBe("rgb(24, 30, 38)");
+    expect(b.root.style.getPropertyValue("--rr-pop")).toBe("rgb(255, 255, 255)");
+    a.cleanup(); b.cleanup();
+  });
+
+  test("it is measured after the page is painted, not during the build", () => {
+    // The root is not in the DOM to measure until the digest that draws it,
+    // and a remount hands this instance a brand-new element carrying nothing
+    // the previous one set.
+    const host = themedHost("rgb(24, 30, 38)");
+    const { $scope, $timeout } = boot({});
+    expect(host.root.style.getPropertyValue("--rr-pop")).toBe("");
+    $timeout.flush();
+    expect(host.root.style.getPropertyValue("--rr-pop")).toBe("rgb(24, 30, 38)");
+    host.cleanup();
+  });
+
+  test("a hostile getComputedStyle costs the colour, never the page", () => {
+    const host = themedHost("rgb(24, 30, 38)");
+    const real = window.getComputedStyle;
+    window.getComputedStyle = () => { throw new Error("detached"); };
+    const { $scope } = boot({});
+    expect(() => $scope._adoptHostSurface()).not.toThrow();
+    window.getComputedStyle = real;
+    expect($scope.error).toBeNull();
+    host.cleanup();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The stylesheet, on the one point where it cannot be theme-agnostic.
+// ---------------------------------------------------------------------------
+describe("the stylesheet never asks the BROWSER what theme the app is using", () => {
+  // Comments stripped FIRST -- the note explaining this very bug names
+  // `Canvas` half a dozen times, and a guard that its own rationale trips is
+  // a guard someone deletes.
+  const css = require("fs").readFileSync(
+    require("path").resolve(__dirname, "../widget/view.html"), "utf8")
+    .split("<style>")[1].split("</style>")[0]
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+
+  test("no CSS system colour keyword decides a surface", () => {
+    // `Canvas` / `CanvasText` / `Window` follow the OS colour scheme, not
+    // FortiSOAR's theme. The export menu shipped with `background: Canvas`
+    // and drew WHITE on the dark steel theme, because the OS was in light
+    // mode. There is no system keyword that knows what an app theme is.
+    const uses = css.split("\n").filter((l) =>
+      /(^|[\s:])(Canvas|CanvasText|Window|WindowText|ButtonFace)\b/.test(l));
+    expect(uses).toEqual([]);
+  });
+
+  test("the opaque surface comes from --rr-pop, and degrades without it", () => {
+    // Set at runtime off the host's own background; the fallback has to be
+    // legible on a light OR a dark host, because not-measurable is a real
+    // outcome (a themed gradient, an image, a detached node).
+    expect(css).toMatch(/background:\s*var\(--rr-pop,\s*rgba\(/);
+  });
+
+  test("every other surface stays relative, so the palette survives a reskin", () => {
+    // One runtime-measured colour is the exception that proves the rule. If a
+    // second opaque literal shows up here, the widget has started assuming a
+    // theme again -- which is the whole class of bug this pins.
+    const opaqueLiterals = (css.match(/background(?:-color)?:\s*#[0-9a-f]{3,8}\b/gi) || [])
+      // The status palette is meaning, not chrome: red/amber/green have to be
+      // those colours on every theme or they stop being a signal.
+      .filter((d) => !/--rr-(fail|run|wait|ok|exc|accent)/.test(d));
+    expect(opaqueLiterals).toEqual([]);
   });
 });

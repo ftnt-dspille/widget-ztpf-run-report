@@ -504,6 +504,34 @@ test.describe('ztpRunReport', () => {
     await expect(page.getByTestId('rr-step-action-link')).toHaveCount(0);
   });
 
+  test('the export menu is opaque, in the HOST theme and not the browser\'s', async ({ page }) => {
+    // It shipped as `background: Canvas`, which is the BROWSER's page colour
+    // for the OS colour scheme -- so FortiSOAR's dark steel theme under a
+    // light OS drew a white menu over a dark dashboard. Paint a dark host and
+    // measure what the menu actually comes out as.
+    await mount(page, {});
+    await page.evaluate(() => {
+      const root = document.querySelector('.ztp-rr');
+      root.parentNode.style.backgroundColor = 'rgb(24, 30, 38)';
+    });
+    // Re-measure the way a repaint would.
+    await page.evaluate(() => window.__rrAdopt && window.__rrAdopt());
+    await page.getByTestId('rr-export').click();
+    const pop = page.getByTestId('rr-export-menu');
+    await expect(pop).toBeVisible();
+    // The property actually landed, and it landed on the HOST's colour --
+    // asserting only "not white" would be satisfied by the CSS fallback scrim
+    // even if the measurement never ran, which is a test that cannot fail for
+    // the reason it exists.
+    const popVar = await page.evaluate(() =>
+      document.querySelector('.ztp-rr').style.getPropertyValue('--rr-pop').trim());
+    expect(popVar).toBe('rgb(24, 30, 38)');
+    // ...and the menu is painted with it, fully opaque. A dropdown you can
+    // read the table through is not a dropdown.
+    const bg = await pop.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(bg).toBe('rgb(24, 30, 38)');
+  });
+
   test('the device grid carries the SAME filter panel as the runs view', async ({ page }) => {
     await mount(page, { layout: 'grid' });
     // Not a different set of chips, and not no chips at all.

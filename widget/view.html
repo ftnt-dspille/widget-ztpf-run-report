@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.21/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.22/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -519,14 +519,25 @@
 .ztp-rr .rr-menu-veil { position: fixed; inset: 0; z-index: 40; }
 .ztp-rr .rr-menu-pop { position: absolute; top: calc(100% + 4px); right: 0; z-index: 41;
   min-width: 232px; display: flex; flex-direction: column; padding: 4px;
-  border: 1px solid var(--rr-line-2); border-radius: 6px;
-  /* OPAQUE, and opaque in whichever theme the host is wearing. The widget
-     inherits its background from the FortiSOAR shell and never learns what it
-     is, so a hard-coded panel colour is right on one theme and unreadable on
-     the other; `Canvas` is the browser's own page background for the current
-     colour scheme, which is exactly the question being asked. A translucent
-     popup over a table is the other failure mode -- the rows read through it. */
-  background: Canvas; color: CanvasText;
+  border: 1px solid var(--rr-line-2); border-radius: 6px; color: inherit;
+  /* OPAQUE, in whichever theme the host is wearing -- a dropdown you can read
+     the table through is not a dropdown.
+
+     --rr-pop is set on the widget root at runtime (see adoptHostSurface): it
+     is the background of the first ancestor that actually paints one, which
+     is the colour this menu is sitting on by construction.
+
+     It is NOT `Canvas`. That was the first attempt and it was wrong: Canvas is
+     the BROWSER's page colour for the OS colour scheme, not the application's
+     theme, so FortiSOAR's dark steel theme under a light OS drew a white menu.
+
+     The fallback is for when the walk finds nothing to measure -- a themed
+     gradient, an image, a detached node. A heavy neutral scrim plus a backdrop
+     blur is legible over a light or a dark host without having to know which,
+     and the blur is a no-op once an opaque --rr-pop lands. */
+  background: var(--rr-pop, rgba(128,128,128,.32));
+  backdrop-filter: blur(14px) saturate(1.6);
+  -webkit-backdrop-filter: blur(14px) saturate(1.6);
   box-shadow: 0 8px 22px rgba(0,0,0,.35); }
 .ztp-rr .rr-menu-pop button { border: 0; background: transparent; color: inherit; font: inherit;
   text-align: left; padding: 6px 9px; border-radius: 4px; cursor: pointer; font-size: var(--rr-t-body); }

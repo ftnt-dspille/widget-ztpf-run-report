@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1021DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1022DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1021DevCtrl", ztpRunReport1021DevCtrl);
+    .controller("ztpRunReport1022DevCtrl", ztpRunReport1022DevCtrl);
 
-  ztpRunReport1021DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce"];
+  ztpRunReport1022DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce"];
 
-  function ztpRunReport1021DevCtrl($scope, config, $http, $window, $timeout, $q, $sce) {
+  function ztpRunReport1022DevCtrl($scope, config, $http, $window, $timeout, $q, $sce) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -787,6 +787,10 @@
         ? "Partial data: " + res.short.join(", ") + ". Totals below count only what was returned."
         : "";
       $scope.generatedAt = new Date();
+      // After the digest that paints the body: the root is not in the DOM to
+      // be measured until then, and on a remount it is a brand-new element
+      // carrying nothing this instance set.
+      $timeout(adoptHostSurface, 0);
       applyFilter({ reopen: !background });
       selectDefault();
       snapshot();
@@ -1365,6 +1369,55 @@
       if ($scope.config.openInNewTab) $window.open(url, "_blank");
       else $window.location.href = url;
     };
+
+    // ---- an opaque surface, in whatever theme the host is wearing --------
+    /** The export menu has to be OPAQUE -- a dropdown you can read the table
+     *  through is not a dropdown. That is the one colour this widget cannot
+     *  get from its own palette: every other surface here is a translucent
+     *  grey laid over the host's background, which is precisely why the
+     *  palette has never needed to know what that background IS, and why the
+     *  same stylesheet survives every FortiSOAR theme.
+     *
+     *  CSS alone cannot answer it. `Canvas` -- the obvious candidate -- is the
+     *  BROWSER's page colour for the OS colour scheme, not the application's
+     *  theme, so on a dark theme under a light OS it resolves to white. That
+     *  was a white menu on the steel theme, which is the bug this replaced.
+     *
+     *  So it is read off the rendered page: walk up from the widget root to
+     *  the first ancestor that paints a non-transparent background, and
+     *  publish it as --rr-pop. That is the colour the menu is actually
+     *  sitting on, by construction, whatever the theme is called.
+     *
+     *  Best-effort throughout. If the walk finds nothing (a themed gradient,
+     *  an image, a detached node) the property is never set and the
+     *  stylesheet's own fallback -- a heavy scrim plus a backdrop blur --
+     *  takes over, which is legible on a light or a dark host without knowing
+     *  which one it is. */
+    var TRANSPARENT = /^\s*(transparent|rgba?\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\))\s*$/i;
+    function adoptHostSurface() {
+      var doc = $window.document;
+      if (!doc || !doc.querySelectorAll || !$window.getComputedStyle) return;
+      // querySelectorAll, not a held reference: the controller is created by
+      // ng-controller, so there is no $element local to inject, and two tiles
+      // of this widget on one board each need their own value.
+      var roots = doc.querySelectorAll(".ztp-rr");
+      for (var i = 0; i < roots.length; i++) {
+        var el = roots[i], found = "";
+        for (var n = el; n && n.nodeType === 1; n = n.parentNode) {
+          var bg = "";
+          try { bg = $window.getComputedStyle(n).backgroundColor; } catch (e) { break; }
+          if (bg && !TRANSPARENT.test(bg)) { found = bg; break; }
+          if (n === doc.documentElement) break;
+        }
+        if (found && el.style && el.style.setProperty) {
+          el.style.setProperty("--rr-pop", found);
+        }
+      }
+    }
+    $scope._adoptHostSurface = adoptHostSurface;
+    // A handle for the browser tier, which has to REPAINT the host and then
+    // ask the widget to look again -- there is no scope to reach from there.
+    try { $window.__rrAdopt = adoptHostSurface; } catch (e) { /* sandboxed */ }
 
     $scope.verdictClass = function (v) { return "verdict-" + (v || "no-data"); };
     $scope.verdictLabel = function (v) { return R.verdictLabel(v); };
