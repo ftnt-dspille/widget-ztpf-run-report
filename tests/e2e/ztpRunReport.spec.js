@@ -386,24 +386,69 @@ test.describe('ztpRunReport', () => {
     await expect(head.getByTestId('rr-device-run-finished')).not.toBeEmpty();
   });
 
-  test('clicking a device expands it to that run\'s steps, with no device column', async ({ page }) => {
+  test('clicking a device expands it to its steps, led by the RUN GROUP', async ({ page }) => {
     await mount(page, { layout: 'grid' });
     const row = page.getByTestId('rr-device').first();
     await row.getByTestId('rr-device-head').click();
     const table = row.getByTestId('rr-device-steps');
     await expect(table).toBeVisible();
-    // Same shape as the run view's table, minus Device: the row you opened
-    // already names it.
+    // The same shape as the run view's table, with the run group standing
+    // where the device stands there. The row you opened already names the
+    // device; what it cannot tell you, now that the rows span every dispatch
+    // this device took part in, is WHICH one each step belongs to.
     const heads = table.locator('thead th');
-    await expect(heads).toHaveCount(9);
+    await expect(heads).toHaveCount(10);
     await expect(table.locator('thead')).not.toContainText('Device');
-    await expect(heads.nth(2)).toHaveText('Step name');
-    await expect(heads.nth(3)).toHaveText('Automation action');
-    await expect(heads.nth(4)).toHaveText('Action type');
-    await expect(heads.nth(5)).toHaveText('Status');
-    await expect(heads.nth(6)).toHaveText('Output status');
-    await expect(heads.nth(7)).toHaveText('Started - stopped');
-    await expect(row.getByTestId('rr-device-step').first()).toBeVisible();
+    await expect(heads.nth(1)).toHaveText('Run group');
+    await expect(heads.nth(2)).toHaveText('Step#');
+    await expect(heads.nth(3)).toHaveText('Step name');
+    await expect(heads.nth(4)).toHaveText('Automation action');
+    await expect(heads.nth(5)).toHaveText('Action type');
+    await expect(heads.nth(6)).toHaveText('Status');
+    await expect(heads.nth(7)).toHaveText('Output status');
+    await expect(heads.nth(8)).toHaveText('Started - stopped');
+    const first = row.getByTestId('rr-device-step').first();
+    await expect(first).toBeVisible();
+    // The cell is a filter, and it carries the arrow to the run's record.
+    await expect(first.getByTestId('rr-device-step-group')).not.toHaveText('');
+  });
+
+  test('a device row covers EVERY run it appears in, not just its last', async ({ page }) => {
+    await mount(page, { layout: 'grid', range: 'all' });
+    // Find a device the capture put in more than one dispatch. If the fleet
+    // never did that there is nothing here to prove, and saying so beats a
+    // test that passes by measuring one run against itself.
+    const rows = page.getByTestId('rr-device');
+    const n = await rows.count();
+    let found = null;
+    for (let i = 0; i < n; i++) {
+      const row = rows.nth(i);
+      await row.getByTestId('rr-device-head').click();
+      const groups = row.getByTestId('rr-device-step-group');
+      await expect(row.getByTestId('rr-device-steps')).toBeVisible();
+      const names = new Set(await groups.allTextContents());
+      if (names.size > 1) { found = names; break; }
+      await row.getByTestId('rr-device-head').click();
+    }
+    test.skip(!found, 'no device in the capture ran in more than one run group');
+    expect(found.size).toBeGreaterThan(1);
+  });
+
+  test('the step number and its arrow are ONE link, in both tables', async ({ page }) => {
+    await mount(page);
+    const body = await openRun(page.getByTestId('rr-run').first());
+    const link = body.getByTestId('rr-step-link').first();
+    await expect(link).toBeVisible();
+    // The number lives INSIDE the anchor -- not beside it. Two hit areas an
+    // ellipsis apart doing the same thing is a control you have to aim at.
+    await expect(link.locator('.stepno')).toBeVisible();
+    await expect(link.locator('.rr-open')).toBeVisible();
+    const tag = await link.evaluate((el) => el.tagName);
+    expect(tag).toBe('A');
+    await expect(link).toHaveAttribute('title', 'Open Record');
+    // ...and the whole thing points at the step record.
+    const href = await link.getAttribute('href');
+    expect(href).toContain('ztpf_device_automation_steps');
   });
 
   // -------------------------------------------------------------------------
@@ -727,7 +772,151 @@ test.describe('ztpRunReport', () => {
     await expect(cell).toHaveAttribute('title', /exceptions/i);
   });
 
-  test('the time scale offers the windows an operator actually asks for', async ({ page }) => {
+  // -------------------------------------------------------------------------
+  // 1.0.23: a headline worth reading, and a filter panel that stays one line.
+  // -------------------------------------------------------------------------
+
+  test('the headline carries a narrative paragraph about the window', async ({ page }) => {
+    await mount(page, { range: 'all' });
+    const narr = page.getByTestId('rr-narrative');
+    await expect(narr).toBeVisible();
+    const text = (await narr.textContent()).trim();
+    // Prose, not a stat line: a sentence, ending in a full stop.
+    expect(text.length).toBeGreaterThan(30);
+    expect(text).toMatch(/\.$/);
+    // It is computed in the controller and only READ here. An unresolved
+    // expression is the tell that someone moved it into the template, where
+    // a function that picks at random would never let the digest settle.
+    expect(text).not.toContain('{{');
+    expect(text).not.toMatch(/undefined|NaN/);
+  });
+
+  test('the narrative is not the same sentence on every load', async ({ page }) => {
+    // A line that reads identically every time stops being read at all --
+    // which is the entire reason it replaced a fixed summary string.
+    const seen = new Set();
+    for (let i = 0; i < 6; i++) {
+      await mount(page, { range: 'all' });
+      seen.add(((await page.getByTestId('rr-narrative').textContent()) || '').trim());
+    }
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
+  test('the filter axes stack in the order an operator narrows', async ({ page }) => {
+    await mount(page, { range: 'all' });
+    const panel = await openFilters(page);
+    const labels = await panel.locator('.rr-facet .fc-label').allTextContents();
+    const want = ['Tag', 'Run group', 'Step status', 'Step exception',
+                  'Automation action type', 'Automation action', 'Device'];
+    // An axis with no values in this window stays away entirely, so the
+    // assertion is about ORDER, not about presence.
+    const got = labels.map((t) => t.trim()).filter((t) => want.indexOf(t) !== -1);
+    expect(got).toEqual(want.filter((w) => got.indexOf(w) !== -1));
+    expect(got.length).toBeGreaterThan(2);
+  });
+
+  test('a shut axis draws ONE line, with room for its own button', async ({ page }) => {
+    // This is the test that cannot be written anywhere but a browser: it is
+    // about layout, and jsdom lays nothing out. FACET_PEEK alone could not
+    // deliver one line -- eight chips is two rows of run-group names and half
+    // a row of statuses, and which one you get depends on the vocabulary, the
+    // font the theme picked and how wide the tile was dragged.
+    // A NARROW tile, deliberately. At the default width eight chips happen to
+    // fit, so a test taken at that size passes with the measurement ripped
+    // out -- it proves the constant was lucky, not that the row is bounded.
+    // A dashboard tile is routinely this narrow.
+    await page.setViewportSize({ width: 600, height: 900 });
+    await mount(page, { range: 'all' });
+    const panel = await openFilters(page);
+    const rows = panel.locator('.rr-facet.fc-shut');
+    const n = await rows.count();
+    expect(n).toBeGreaterThan(0);
+    for (let i = 0; i < n; i++) {
+      const box = rows.nth(i).locator('.fc-chips');
+      // "One line" is a statement about the row's HEIGHT, not about its
+      // children's top edges: the chips and the "+N more" are different
+      // heights and the row centres them, so they legitimately start at
+      // different offsets while sitting side by side.
+      const m = await box.evaluate((el) => {
+        const kids = Array.from(el.children).filter((c) => c.offsetParent !== null);
+        return {
+          kids: kids.length,
+          height: el.clientHeight,
+          tallest: Math.max.apply(null, kids.map((c) => c.offsetHeight)),
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth
+        };
+      });
+      expect(m.kids).toBeGreaterThan(0);
+      // One row tall: a second line of chips would roughly double this.
+      expect(m.height).toBeLessThanOrEqual(m.tallest + 2);
+      // ...and it fits WITHOUT the nowrap simply clipping chips out of sight,
+      // which is the failure mode the measurement exists to prevent. A row
+      // that hides a chip it never counted is worse than one that wraps.
+      expect(m.scrollWidth).toBeLessThanOrEqual(m.clientWidth + 1);
+    }
+  });
+
+  test('"+N more" and "Show fewer" are never on screen together', async ({ page }) => {
+    // The bug: "+N more" was drawn whenever the axis had hidden values, which
+    // is STILL TRUE once you open it. So the button that opened the row sat
+    // beside the "Show fewer" that closes it, and clicking it again read as a
+    // control that does nothing.
+    await mount(page, { range: 'all' });
+    const panel = await openFilters(page);
+    const axes = ['group', 'device', 'action', 'trigger', 'status', 'exception', 'tag'];
+    let exercised = 0;
+    for (const id of axes) {
+      const more = panel.getByTestId('rr-facet-' + id + '-more');
+      if (!(await more.count()) || !(await more.isVisible())) continue;
+      exercised++;
+      await more.click();
+      // The one that opened it is gone, and the one that closes it is there.
+      await expect(panel.getByTestId('rr-facet-' + id + '-less')).toBeVisible();
+      await expect(more).toHaveCount(0);
+      // ...and it goes back.
+      await panel.getByTestId('rr-facet-' + id + '-less').click();
+      await expect(panel.getByTestId('rr-facet-' + id + '-more')).toBeVisible();
+      await expect(panel.getByTestId('rr-facet-' + id + '-less')).toHaveCount(0);
+    }
+    test.skip(!exercised, 'no axis in the capture has more values than fit on a line');
+    expect(exercised).toBeGreaterThan(0);
+  });
+
+  test('the count on "+N more" matches what was actually drawn', async ({ page }) => {
+    // "+17 more" beside three chips and twenty values is the arithmetic bug
+    // the measurement introduces if the button is left reading FACET_PEEK.
+    await mount(page, { range: 'all' });
+    const panel = await openFilters(page);
+    const axes = ['group', 'device', 'action', 'trigger', 'status', 'exception', 'tag'];
+    let exercised = 0;
+    for (const id of axes) {
+      const axis = panel.getByTestId('rr-facet-' + id);
+      const more = panel.getByTestId('rr-facet-' + id + '-more');
+      if (!(await more.count()) || !(await more.isVisible())) continue;
+      exercised++;
+      const shown = await axis.locator('button.fc-chip').count();
+      const hidden = Number(((await more.textContent()) || '').match(/\d+/)[0]);
+      await more.click();
+      const all = await axis.locator('button.fc-chip').count();
+      expect(shown + hidden).toBe(all);
+      await panel.getByTestId('rr-facet-' + id + '-less').click();
+    }
+    test.skip(!exercised, 'no axis in the capture collapses');
+  });
+
+  test('an axis with something selected always draws in full', async ({ page }) => {
+    // The fit measurement must never create the unseeable state the panel has
+    // refused since 1.0.16: an active chip the user cannot see or undo.
+    await mount(page, { range: 'all' });
+    const panel = await openFilters(page);
+    const axis = panel.getByTestId('rr-facet-status');
+    await axis.locator('button.fc-chip').first().click();
+    await expect(axis).not.toHaveClass(/fc-shut/);
+    await expect(panel.getByTestId('rr-facet-status-more')).toHaveCount(0);
+  });
+
+    test('the time scale offers the windows an operator actually asks for', async ({ page }) => {
     await mount(page, {});
     for (const id of ['24h', '48h', '72h', '5d', '7d', '15d', '30d', '60d', '90d', 'all']) {
       await expect(page.getByTestId('rr-range-' + id)).toBeVisible();

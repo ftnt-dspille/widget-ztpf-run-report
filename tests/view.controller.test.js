@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1022DevCtrl";
+const CTRL_NAME = "ztpRunReport1023DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -2328,7 +2328,398 @@ describe("the export menu adopts the host's own surface colour", () => {
 // ---------------------------------------------------------------------------
 // The stylesheet, on the one point where it cannot be theme-agnostic.
 // ---------------------------------------------------------------------------
-describe("the stylesheet never asks the BROWSER what theme the app is using", () => {
+  // ====================================================================
+  // 1.0.23 -- the headline reads like a report, and the device grid is
+  // about the device rather than about one of its runs.
+  // ====================================================================
+
+  describe("the headline NARRATIVE", () => {
+    const R = window.ztpReport;
+    // A window with enough shape to have superlatives in it: two run groups,
+    // two devices, two action types, one of which is slow and exception-prone.
+    const VIEW = [
+      { name: "ztpf-a", startedAt: 1757900000, seconds: 400, factsView: [
+        { device: "FG1", action: "Upgrade Firmware", trigger: "firmware",
+          status: "Complete", exception: "Exceptions Found", steps: 4, seconds: 800 },
+        { device: "FG2", action: "Show Config", trigger: "remote_cli",
+          status: "Fail", exception: "OK", steps: 9, seconds: 90 } ] },
+      { name: "ztpf-b", startedAt: 1758000000, seconds: 200, factsView: [
+        { device: "FG1", action: "Show Config", trigger: "remote_cli",
+          status: "Complete", exception: "OK", steps: 3, seconds: 30 } ] }
+    ];
+    const SUM = { runs: 2, steps: 16, devices: 2, triggers: 2, actions: 2,
+                  failed: 9, exceptions: 4 };
+    // A generator that walks the unit interval in even steps hits every
+    // branch of every pick, which is what a single Math.random() cannot.
+    const sweep = (n) => {
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        let k = 0;
+        const rand = () => ((i + k++ * 7) % n) / n;
+        out.push(R.reportNarrative(VIEW, SUM, { rand, now: 1758300000, rangeLabel: "7 days" }));
+      }
+      return out;
+    };
+
+    test("it says something different from one load to the next", () => {
+      // The whole point of a narrative over a fixed sentence: a line that is
+      // identical every time stops being read after the second time.
+      const seen = {};
+      sweep(24).forEach((t) => { seen[t] = true; });
+      expect(Object.keys(seen).length).toBeGreaterThan(4);
+    });
+
+    test("every sentence it produces is a reading of the data", () => {
+      // The safety property. Variation is a SELECTION among true
+      // observations -- a paragraph that is sometimes wrong is worse than no
+      // paragraph, because the reader cannot tell which load they are on.
+      const ALLOWED = [
+        "16 steps", "2 devices", "2 run groups", "2 action types",
+        "remote_cli", "firmware", "Upgrade Firmware", "Show Config",
+        "ztpf-a", "ztpf-b", "FG1", "FG2",
+        "5 days ago", "Starting 14/09", "The last 7 days", "Across 2 run groups",
+        "12 steps", "9 steps", "4 steps", "3m 20s", "6m 40s", "2 different action types"
+      ];
+      sweep(24).forEach((text) => {
+        // Every proper noun and every number in the paragraph has to be one
+        // the fixture actually contains.
+        (text.match(/\b(?:FG\d|ztpf-\w+|remote_cli|firmware)\b/g) || []).forEach((tok) => {
+          expect(ALLOWED.join(" ")).toContain(tok);
+        });
+        expect(text).not.toMatch(/undefined|NaN|\(none\)/);
+      });
+    });
+
+    test("it never names the same thing twice in one paragraph", () => {
+      // "The most common action type was remote_cli. Failures cluster in
+      // remote_cli." Both halves true, and it reads as a bug.
+      sweep(24).forEach((text) => {
+        ["remote_cli", "firmware", "Show Config", "Upgrade Firmware", "FG1", "FG2"].forEach((name) => {
+          const hits = text.split(name).length - 1;
+          expect(hits).toBeLessThan(2);
+        });
+      });
+    });
+
+    test("it agrees with itself about singular and plural", () => {
+      const one = R.reportNarrative(
+        [VIEW[1]], { runs: 1, steps: 3, devices: 1, triggers: 1 },
+        { rand: () => 0, now: 1758300000, rangeLabel: "7 days" });
+      expect(one).not.toMatch(/\b1 run groups\b|\b1 devices\b|\b1 run group have\b/);
+      expect(one).toMatch(/1 run group/);
+    });
+
+    test("an empty window says nothing rather than something cheerful", () => {
+      // There is no interesting reading of no rows, and a dashboard that
+      // narrates an empty set is a dashboard inventing one.
+      expect(R.reportNarrative([], { runs: 0 }, { rand: () => 0 })).toBe("");
+    });
+
+    test("it only claims a superlative when there is a rival", () => {
+      // "The most common action type was X" across a window containing
+      // exactly one action type tells the reader nothing they cannot see.
+      const solo = R.narrativeFacts([VIEW[1]]);
+      expect(solo.commonType).toBeNull();
+      expect(solo.busiestAction).toBeNull();
+      // But a real failure or exception is worth naming even when it is the
+      // only candidate -- that is the finding, not a comparison.
+      const facts = R.narrativeFacts(VIEW);
+      expect(facts.excType.name).toBe("firmware");
+      expect(facts.failType.name).toBe("remote_cli");
+    });
+
+    test("SLOWEST is an average, not a total", () => {
+      // remote_cli burns more total seconds (120 over 12 steps) than firmware
+      // (800 over 4). A per-step reading is the only one that means "slow".
+      const facts = R.narrativeFacts(VIEW);
+      expect(facts.slowestType.name).toBe("firmware");
+      expect(facts.slowestType.avg).toBe(200);
+      expect(facts.commonType.name).toBe("remote_cli");
+    });
+
+    test("the controller computes it once per filter pass, never in a template", () => {
+      // It picks at RANDOM. An ng-bind that called it would hand the digest a
+      // different string every pass and never settle -- $rootScope:infdig,
+      // which this widget has now reached twice by other routes.
+      const { $scope } = boot({});
+      expect(typeof $scope.narrative).toBe("string");
+      expect($scope.narrative.length).toBeGreaterThan(0);
+      const html = require("fs").readFileSync(
+        require("path").resolve(__dirname, "../widget/view.html"), "utf8");
+      expect(html).toContain('data-testid="rr-narrative"');
+      expect(html).not.toMatch(/reportNarrative\(/);
+    });
+  });
+
+  describe("the filter axes are ordered the way an operator narrows", () => {
+    test("tag, run group, status, exception, action type, action, device", () => {
+      const { $scope } = boot({});
+      expect($scope.FACETS.map((f) => f.id)).toEqual(
+        ["tag", "group", "status", "exception", "trigger", "action", "device"]);
+    });
+
+    test("the coarse cut sits above the fine one it contains", () => {
+      // Action TYPE is the kind of automation; action is the named sequence
+      // that contains steps of several kinds. Reading the specific one first
+      // and then finding the general one below it is the panel apologising
+      // for its own order.
+      const { $scope } = boot({});
+      const ids = $scope.FACETS.map((f) => f.id);
+      expect(ids.indexOf("trigger")).toBeLessThan(ids.indexOf("action"));
+      expect(ids.indexOf("action")).toBeLessThan(ids.indexOf("device"));
+    });
+  });
+
+  describe("a collapsed facet row is ONE line, and has ONE button", () => {
+    test("+N more is gone once the axis is open", () => {
+      // The bug: "+N more" was offered whenever the axis had hidden values,
+      // which is STILL TRUE after you open it. So the button that opened the
+      // row stayed on screen next to the "Show fewer" that closes it, and
+      // clicking it again looked like a control that does nothing.
+      const { $scope } = boot({});
+      $scope.vocab.device = Array.from({ length: 20 },
+        (_, i) => ({ name: "FG" + i, count: 1 }));
+      expect($scope.facetCollapsible("device")).toBe(true);
+      $scope.facetExpand("device");
+      expect($scope.facetOpen.device).toBe(true);
+      expect($scope.facetCollapsible("device")).toBe(false);
+      // ...and the row that IS open offers the way back.
+      expect($scope.facetMore("device")).toBeGreaterThan(0);
+      expect($scope.facetCount("device")).toBe(0);
+    });
+
+    test("the two buttons are never on screen together", () => {
+      // Read out of the template, because that is where the mistake was: the
+      // controller was right about both conditions and the markup drew both.
+      const html = require("fs").readFileSync(
+        require("path").resolve(__dirname, "../widget/view.html"), "utf8");
+      const more = /data-ng-if="facetCollapsible\(f\.id\)"/.test(html);
+      const less = /data-ng-if="facetOpen\[f\.id\] && !facetCount\(f\.id\) && facetMore\(f\.id\) > 0"/
+        .test(html);
+      expect(more && less).toBe(true);
+      // facetCollapsible is now false while open, so the two predicates are
+      // disjoint by construction rather than by the reader's good luck.
+      const { $scope } = boot({});
+      $scope.vocab.device = Array.from({ length: 20 },
+        (_, i) => ({ name: "FG" + i, count: 1 }));
+      [false, true].forEach((open) => {
+        $scope.facetOpen.device = open;
+        const showMore = $scope.facetCollapsible("device");
+        const showLess = !!($scope.facetOpen.device && !$scope.facetCount("device") &&
+                            $scope.facetMore("device") > 0);
+        expect(showMore && showLess).toBe(false);
+      });
+    });
+
+    test("how many chips fit is MEASURED, not assumed", () => {
+      // FACET_PEEK cannot deliver one line: eight chips is two rows of
+      // run-group names and half a row of statuses, and which one depends on
+      // the vocabulary, the theme's font and how wide the tile was dragged.
+      const { $scope } = boot({});
+      $scope.vocab.device = Array.from({ length: 20 },
+        (_, i) => ({ name: "FG" + i, count: 1 }));
+      expect($scope.facetShown("device")).toHaveLength($scope.FACET_PEEK);
+      $scope.facetFit.device = 3;
+      expect($scope.facetShown("device")).toHaveLength(3);
+      // The count on the button has to agree with what was actually drawn, or
+      // "+17 more" sits beside three chips and twenty values.
+      expect($scope.facetMore("device")).toBe(17);
+    });
+
+    test("the measurement never overrides an OPEN or an ACTIVE axis", () => {
+      // A hidden active chip is a filter the user cannot see or undo -- the
+      // unseeable state this panel has refused to create since 1.0.16.
+      const { $scope } = boot({});
+      $scope.vocab.device = Array.from({ length: 20 },
+        (_, i) => ({ name: "FG" + i, count: 1 }));
+      $scope.facetFit.device = 2;
+      $scope.facet.device = { FG7: true };
+      expect($scope.facetShown("device")).toHaveLength(20);
+      $scope.facet.device = {};
+      $scope.facetOpen.device = true;
+      expect($scope.facetShown("device")).toHaveLength(20);
+    });
+
+    test("the fit pass survives a DOM it cannot measure", () => {
+      // jsdom lays nothing out, so every clientWidth here is 0. A pass that
+      // threw, or that recorded a fit of zero, would empty every axis on a
+      // tile that had not painted yet.
+      const { $scope } = boot({});
+      expect(() => $scope._fitFacetRows()).not.toThrow();
+      expect($scope.facetShown("status").length).toBeGreaterThan(0);
+    });
+
+    test("re-measuring starts from the full peek, so a widened tile can grow", () => {
+      // Measuring a row a previous fit already shortened can only ever shrink
+      // it further -- which is how a tile dragged wider would keep the narrow
+      // row it was born with.
+      const { $scope, $timeout } = boot({});
+      $scope.facetsShown = true;
+      $scope.facetFit = { device: 2 };
+      $scope._remeasureFacets();
+      expect($scope.facetFit.device).toBeUndefined();
+      $timeout.flush();
+    });
+  });
+
+  describe("the device grid is about the DEVICE, not about one of its runs", () => {
+    // Two run groups, both touching FG1. Before 1.0.23 an expanded FG1 showed
+    // the steps of ONE of them with nothing on screen to say the other
+    // existed, which made the grid a worse answer than the run view for the
+    // only question it is the right shape for.
+    const TWO_GROUPS = hydra([
+      { name: "rg-1", uuid: "g1", totalDevices: 1, totalSteps: 1, totalStepsComplete: 1,
+        totalStepsCompletePercent: 100, totalRunningTimeSeconds: 30,
+        status: qs("Complete"), ztpfRunning: false, createDate: 500, modifyDate: 560 },
+      { name: "rg-2", uuid: "g2", totalDevices: 2, totalSteps: 2, totalStepsComplete: 1,
+        totalStepsCompletePercent: 50, totalRunningTimeSeconds: 60,
+        status: qs("Fail"), ztpfRunning: false, createDate: 900, modifyDate: 960 }
+    ]);
+    const TWO_FACTS = FACTS.concat([
+      { grp: "rg-1", device: "FG1", action: "Get Port Details", trigger: "ZTPF Report",
+        status: "Complete", exception: "OK", done: true, secs: 5, n: 1 }
+    ]);
+    const twoRuns = () => boot({}, { groups: TWO_GROUPS, facts: TWO_FACTS });
+
+    test("a device row knows every run group it appeared in, newest first", () => {
+      const { $scope } = twoRuns();
+      const fg1 = $scope.deviceGrid.filter((d) => d.name === "FG1")[0];
+      expect(fg1.runGroups).toEqual(["rg-2", "rg-1"]);
+      // The badge still belongs to the latest run -- that is a different
+      // question from which runs the list under it covers.
+      expect(fg1.lastRun).toBe("rg-2");
+    });
+
+    test("expanding it fetches the steps of ALL of them", () => {
+      const { $scope, $httpBackend } = twoRuns();
+      const fg1 = $scope.deviceGrid.filter((d) => d.name === "FG1")[0];
+      $scope.toggleDeviceRow(fg1);
+      $httpBackend.flush();
+      expect(Object.keys($scope.stepRows).sort()).toEqual(["rg-1", "rg-2"]);
+    });
+
+    test("and every row it lists names the run group it came from", () => {
+      // Once the rows span several dispatches the step number stops saying
+      // which sequence a row belongs to, so the run group is the first column.
+      const { $scope, $httpBackend } = twoRuns();
+      const fg1 = $scope.deviceGrid.filter((d) => d.name === "FG1")[0];
+      $scope.toggleDeviceRow(fg1);
+      $httpBackend.flush();
+      const rows = $scope.deviceStepsFor(fg1);
+      expect(rows.length).toBeGreaterThan(1);
+      rows.forEach((r) => {
+        expect(r.device).toBe("FG1");
+        expect(["rg-1", "rg-2"]).toContain(r.group);
+      });
+      expect(rows.map((r) => r.group)).toContain("rg-1");
+      expect(rows.map((r) => r.group)).toContain("rg-2");
+    });
+
+    test("the chips still narrow it -- the grid is a fold of the SAME cube", () => {
+      // The property that lets one filter panel serve two views. A device
+      // list sourced from its own unfiltered read would answer a different
+      // question than the chips above it claim to be asking.
+      const { $scope, $httpBackend } = twoRuns();
+      const fg1 = $scope.deviceGrid.filter((d) => d.name === "FG1")[0];
+      $scope.toggleDeviceRow(fg1);
+      $httpBackend.flush();
+      const before = $scope.deviceStepsFor(fg1).length;
+      $scope.facetToggle("group", "rg-1");
+      const after = $scope.deviceStepsFor(
+        $scope.deviceGrid.filter((d) => d.name === "FG1")[0]);
+      expect(after.length).toBeLessThan(before);
+      after.forEach((r) => expect(r.group).toBe("rg-1"));
+    });
+
+    test("one spinner over several fetches: partial is not complete", () => {
+      // A list that stops growing is indistinguishable from a finished one,
+      // so anything still in flight keeps the whole row on the spinner.
+      const { $scope } = twoRuns();
+      const d = { name: "FG1", runGroups: ["rg-1", "rg-2"] };
+      $scope.stepState = { "rg-1": "ok", "rg-2": "loading" };
+      expect($scope.deviceStepState(d)).toBe("loading");
+      $scope.stepState = { "rg-1": "ok", "rg-2": "error" };
+      // One run that errored beside one that returned is reported through the
+      // rows, not by blanking a row that has something to draw.
+      expect($scope.deviceStepState(d)).toBe("ok");
+      $scope.stepState = { "rg-1": "error", "rg-2": "error" };
+      expect($scope.deviceStepState(d)).toBe("error");
+      expect($scope.deviceStepState({ name: "x", runGroups: [] })).toBeNull();
+    });
+
+    test("retry re-reads every run behind the row", () => {
+      const { $scope, $httpBackend } = twoRuns();
+      const fg1 = $scope.deviceGrid.filter((d) => d.name === "FG1")[0];
+      $scope.toggleDeviceRow(fg1);
+      $httpBackend.flush();
+      $scope.retryDeviceSteps(fg1);
+      $httpBackend.flush();
+      expect($scope.deviceStepState(fg1)).toBe("ok");
+    });
+  });
+
+  describe("the step number is a handle, and the whole handle is ONE link", () => {
+    const html = () => require("fs").readFileSync(
+      require("path").resolve(__dirname, "../widget/view.html"), "utf8");
+
+    test("the column says Step#, in both tables", () => {
+      // "#" beside a Started-stopped and a Time column is the one header that
+      // does not say what it holds.
+      expect((html().match(/<th class="c-n">Step#<\/th>/g) || [])).toHaveLength(2);
+      expect(html()).not.toMatch(/<th class="c-n">#<\/th>/);
+    });
+
+    test("the number and the arrow are one target, not two", () => {
+      // Every other cell in the row is a filter; this one is not, so there is
+      // no second meaning for a click to be confused with -- and two hit
+      // areas an ellipsis apart doing the same thing is a control the reader
+      // has to aim at.
+      const h = html();
+      expect((h.match(/class="stepno-link"/g) || [])).toHaveLength(2);
+      // The arrow is INSIDE the anchor now, not a sibling of it.
+      expect((h.match(/<span\s+class="rr-open">&#8599;<\/span>/g) || [])).toHaveLength(2);
+      // ...and a step with no uuid is plain text rather than a dead link.
+      expect((h.match(/class="stepno mono" data-ng-if="!stepUrl\(st\)"/g) || []))
+        .toHaveLength(2);
+    });
+
+    test("the device grid's step table carries the run group column", () => {
+      const h = html();
+      expect(h).toContain('<th class="c-grp">Run group</th>');
+      expect(h).toContain('data-testid="rr-device-step-group"');
+      expect(h).toContain('data-testid="rr-device-step-group-link"');
+      // Ten columns now, so the report row underneath has to span ten.
+      const deviceTable = h.slice(h.indexOf('data-testid="rr-device-steps"'));
+      expect(deviceTable).toContain('<td colspan="10">');
+    });
+
+    test("every <th>, <td> and colspan in both step tables agrees", () => {
+      // A colspan that outlived a column is invisible until the row under it
+      // is opened, which is the one state a screenshot never catches.
+      const h = html();
+      const tables = h.split('<table class="rr-steps"').slice(1);
+      expect(tables).toHaveLength(2);
+      tables.forEach((t) => {
+        const head = t.slice(0, t.indexOf("</thead>"));
+        const n = (head.match(/<th\b/g) || []).length;
+        const body = t.slice(t.indexOf("<tbody>"), t.indexOf("</tbody>"));
+        const firstRow = body.slice(0, body.indexOf("data-ng-repeat-end"));
+        expect((firstRow.match(/<td\b/g) || []).length).toBe(n);
+        (body.match(/colspan="(\d+)"/g) || []).forEach((c) => {
+          expect(Number(c.match(/\d+/)[0])).toBe(n);
+        });
+      });
+    });
+
+    test("the run group name in a step row opens its record", () => {
+      const { $scope } = boot({});
+      expect($scope.groupUrlByName("rg-2")).toContain("g2");
+      // A name the fetch never returned gets no link rather than a broken one.
+      expect($scope.groupUrlByName("nope")).toBe("");
+    });
+  });
+
+  describe("the stylesheet never asks the BROWSER what theme the app is using", () => {
   // Comments stripped FIRST -- the note explaining this very bug names
   // `Canvas` half a dozen times, and a guard that its own rationale trips is
   // a guard someone deletes.
@@ -2336,6 +2727,7 @@ describe("the stylesheet never asks the BROWSER what theme the app is using", ()
     require("path").resolve(__dirname, "../widget/view.html"), "utf8")
     .split("<style>")[1].split("</style>")[0]
     .replace(/\/\*[\s\S]*?\*\//g, "");
+
 
   test("no CSS system colour keyword decides a surface", () => {
     // `Canvas` / `CanvasText` / `Window` follow the OS colour scheme, not

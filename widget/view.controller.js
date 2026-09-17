@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1022DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1023DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1022DevCtrl", ztpRunReport1022DevCtrl);
+    .controller("ztpRunReport1023DevCtrl", ztpRunReport1023DevCtrl);
 
-  ztpRunReport1022DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce"];
+  ztpRunReport1023DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce"];
 
-  function ztpRunReport1022DevCtrl($scope, config, $http, $window, $timeout, $q, $sce) {
+  function ztpRunReport1023DevCtrl($scope, config, $http, $window, $timeout, $q, $sce) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -128,16 +128,17 @@
      *  not a seventh chip: it is the question the other six are asked about,
      *  which is why it gets a row to itself above them. */
     $scope.FACETS = [
-      { id: "group",     label: "Run group",        hint: "Which dispatches to show" },
       { id: "tag",       label: "Tag",              hint: "Tags on the run groups in this window" },
-      { id: "device",    label: "Device",           hint: "Every device that appears in these runs" },
-      { id: "action",    label: "Automation action", hint: "The action behind each step" },
+      { id: "group",     label: "Run group",        hint: "Which dispatches to show" },
+      { id: "status",    label: "Step status",      hint: "How the step ended" },
+      { id: "exception", label: "Step exception",   hint: "Whether the step's output was clean" },
       // The step's triggerKey: what KIND of automation it was. An action is a
       // sequence of steps of several kinds, so this axis finds every firmware
-      // push across the actions that merely contain one.
+      // push across the actions that merely contain one. It sits ABOVE the
+      // named action because it is the coarser cut of the same question.
       { id: "trigger",   label: "Automation action type", hint: "The trigger key on the step" },
-      { id: "status",    label: "Step status",      hint: "How the step ended" },
-      { id: "exception", label: "Step exception",   hint: "Whether the step's output was clean" }
+      { id: "action",    label: "Automation action", hint: "The action behind each step" },
+      { id: "device",    label: "Device",           hint: "Every device that appears in these runs" }
     ];
     var FACET_IDS = $scope.FACETS.map(function (f) { return f.id; });
     function blankFacets() {
@@ -153,6 +154,10 @@
     // to the first few plus a "+N more", and the axis remembers its own state.
     $scope.facetOpen = {};
     $scope.FACET_PEEK = 8;
+    // Axis -> how many chips actually FIT on the first line, measured from the
+    // rendered row. FACET_PEEK is only the cap; the real limit is the width of
+    // the tile, which no constant can know. See fitFacetRows.
+    $scope.facetFit = {};
     $scope.RANGES = R.RANGES;
     $scope.range = R.rangeById($scope.config.range) ? $scope.config.range : "7d";
     // Bound by ng-repeat, so it must be a STABLE reference -- see view.html.
@@ -253,7 +258,9 @@
       "openGroup", "openDevice", "phases", "phaseState", "phaseError",
       "verdictFilter", "tagFilter", "filter", "range",
       "facet", "vocab", "facetOpen", "facetsShown", "runs", "runsView", "summary",
-      "verdictLine", "summaryLines", "stepRows", "stepState", "stepError",
+      "groupIds",
+      "verdictLine", "summaryLines", "narrative", "facetFit",
+      "stepRows", "stepState", "stepError",
       "deviceGrid", "openDeviceRow", "deviceStepIndex", "layout",
       "openStep", "stepDoc", "stepDocState", "stepDocHtml_", "stepDocRaw",
       "actionIds", "deviceIds"];
@@ -725,6 +732,10 @@
       // a vocabulary built from a wider fetch than the list would offer chips
       // that select nothing.
       $scope.runs = R.attachFacts($scope.groups, R.stepFacts(res.facts));
+      // Name -> uuid, the same trick the device and action arrows use: a step
+      // row carries the run group's NAME, never its id.
+      $scope.groupIds = {};
+      $scope.runs.forEach(function (g) { if (g.uuid) $scope.groupIds[g.name] = g.uuid; });
       $scope.vocab = R.facetVocab($scope.runs);
       // A value can leave the window when the time scale narrows. Dropping it
       // from the live selection too stops the view being silently pinned to an
@@ -791,6 +802,7 @@
       // be measured until then, and on a remount it is a brand-new element
       // carrying nothing this instance set.
       $timeout(adoptHostSurface, 0);
+      remeasureFacets();
       applyFilter({ reopen: !background });
       selectDefault();
       snapshot();
@@ -876,6 +888,14 @@
       // builds a fresh array, and a fresh array per digest is $rootScope:infdig.
       $scope.summaryLines = R.summaryLines($scope.summary);
       $scope.verdictLine = R.runVerdictLine($scope.runsView, $scope.summary);
+      // THE NARRATIVE, computed here and never from a template expression: it
+      // picks at random, so an expression would hand the digest a different
+      // string every pass and never settle. Recomputing it per filter pass is
+      // the point -- the paragraph is about the rows on screen, so it has to
+      // be re-read when they change, and a fresh pick each time is what stops
+      // it becoming furniture.
+      $scope.narrative = R.reportNarrative($scope.runsView, $scope.summary,
+                                           { rangeLabel: $scope.rangeLabel() });
       // An open run's step list is narrowed by the same chips, so the rows
       // under a run are the rows you asked for rather than the whole run with
       // them buried in it.
@@ -900,12 +920,19 @@
       // produces fresh rows, so anything a caller holds a reference to goes
       // stale the moment a filter or a refresh runs -- the same rule
       // openGroup, phases and stepRows all already follow.
+      //
+      // ACROSS EVERY RUN, not just the last one. A device that took part in
+      // four dispatches in the window used to show the steps of one of them,
+      // with nothing on screen to say the other three existed -- which made
+      // the grid a worse answer than the run view for the only question it is
+      // the right shape for. The run group each row came from is now its
+      // first column, because once the rows span several runs the step number
+      // stops saying which sequence it belongs to.
       var stepIndex = {};
       $scope.deviceGrid.forEach(function (d) {
-        var all = d.lastRun && $scope.stepRows[d.lastRun];
-        if (!all) return;
-        stepIndex[d.name] =
-          R.deviceStepRows(R.filterStepRows(all, $scope.facet, $scope.filter.q), d.name);
+        stepIndex[d.name] = R.deviceStepRowsAcross(
+          d.runGroups, $scope.stepRows, d.name,
+          function (all) { return R.filterStepRows(all, $scope.facet, $scope.filter.q); });
       });
       $scope.deviceStepIndex = stepIndex;
       snapshot();
@@ -937,16 +964,28 @@
      *  exists to not be -- but an axis with something SELECTED always draws in
      *  full, because a hidden active chip is a filter the user cannot see or
      *  undo. */
+    function facetPeek(axis) {
+      var fit = $scope.facetFit[axis];
+      return fit > 0 ? Math.min(fit, $scope.FACET_PEEK) : $scope.FACET_PEEK;
+    }
     $scope.facetShown = function (axis) {
       var all = $scope.vocab[axis] || [];
       if ($scope.facetOpen[axis] || $scope.facetCount(axis)) return all;
-      return all.slice(0, $scope.FACET_PEEK);
+      return all.slice(0, facetPeek(axis));
     };
     $scope.facetMore = function (axis) {
-      return Math.max(0, ($scope.vocab[axis] || []).length - $scope.FACET_PEEK);
+      return Math.max(0, ($scope.vocab[axis] || []).length - facetPeek(axis));
     };
+    /** "+N more" is offered only while the axis is SHUT.
+     *
+     *  It used to be offered whenever the axis had hidden values, which is
+     *  still true after you open it -- so the button that opened the row
+     *  stayed on screen beside the "Show fewer" that closes it, and clicking
+     *  it again looked like a control that does nothing. One row, one state,
+     *  one button. */
     $scope.facetCollapsible = function (axis) {
-      return !$scope.facetCount(axis) && $scope.facetMore(axis) > 0;
+      return !$scope.facetOpen[axis] && !$scope.facetCount(axis) &&
+             $scope.facetMore(axis) > 0;
     };
     $scope.facetExpand = function (axis) {
       $scope.facetOpen[axis] = !$scope.facetOpen[axis];
@@ -977,12 +1016,18 @@
      *  Those rows come from the per-run step cache, so opening a device whose
      *  run is already expanded upstairs costs nothing at all. */
     $scope.isDeviceRowOpen = function (d) { return !!(d && $scope.openDeviceRow[d.name]); };
+    /** Fetch the steps of every run this device appears in. Each is cached
+     *  per run group and shared with the run view, so a run already expanded
+     *  upstairs costs nothing here. */
+    function loadDeviceRuns(d) {
+      ((d && d.runGroups) || []).forEach(function (name) {
+        loadGroupSteps({ name: name });
+      });
+    }
     $scope.toggleDeviceRow = function (d) {
       if (!d) return;
       $scope.openDeviceRow[d.name] = !$scope.openDeviceRow[d.name];
-      if ($scope.openDeviceRow[d.name] && d.lastRun) {
-        loadGroupSteps({ name: d.lastRun });
-      }
+      if ($scope.openDeviceRow[d.name]) loadDeviceRuns(d);
       snapshot();
     };
     // ONE shared empty array, never a fresh `[]` -- see NO_PHASES below for
@@ -995,22 +1040,45 @@
     $scope.deviceStepsFor = function (d) {
       return (d && ($scope.deviceStepIndex || {})[d.name]) || NO_DEVICE_STEPS;
     };
+    /** One state for a row backed by SEVERAL run fetches.
+     *
+     *  Anything still loading keeps the row on the spinner -- a partial list
+     *  that stops growing is indistinguishable from a complete one. Failure
+     *  only wins once nothing is still in flight, and only when it left us
+     *  with nothing to draw: a run that errored beside three that returned is
+     *  reported through the hidden-steps line, not by blanking the row. */
     $scope.deviceStepState = function (d) {
-      return d && d.lastRun ? $scope.stepState[d.lastRun] : null;
+      var names = (d && d.runGroups) || [];
+      if (!names.length) return null;
+      var loading = false, error = false, ok = false;
+      names.forEach(function (n) {
+        var st = $scope.stepState[n];
+        if (st === "loading" || !st) loading = true;
+        else if (st === "error") error = true;
+        else if (st === "ok") ok = true;
+      });
+      if (loading) return "loading";
+      if (ok) return "ok";
+      return error ? "error" : null;
     };
     $scope.deviceStepError = function (d) {
-      return d && d.lastRun ? $scope.stepError[d.lastRun] : "";
+      var names = (d && d.runGroups) || [];
+      for (var i = 0; i < names.length; i++) {
+        if ($scope.stepError[names[i]]) return $scope.stepError[names[i]];
+      }
+      return "";
     };
     $scope.retryDeviceSteps = function (d) {
-      if (!d || !d.lastRun) return;
-      $scope.stepState[d.lastRun] = null;
-      loadGroupSteps({ name: d.lastRun });
+      ((d && d.runGroups) || []).forEach(function (name) {
+        $scope.stepState[name] = null;
+      });
+      loadDeviceRuns(d);
     };
     /** Re-read the step lists the OPEN device rows are drawing. Used when the
      *  layout is switched into, and by the background refresh. */
     function loadDeviceGridSteps() {
       ($scope.deviceGrid || []).forEach(function (d) {
-        if ($scope.openDeviceRow[d.name] && d.lastRun) loadGroupSteps({ name: d.lastRun });
+        if ($scope.openDeviceRow[d.name]) loadDeviceRuns(d);
       });
     }
     $scope._loadDeviceGridSteps = loadDeviceGridSteps;
@@ -1019,7 +1087,7 @@
       var open = rows.some(function (d) { return !$scope.openDeviceRow[d.name]; });
       rows.forEach(function (d) {
         $scope.openDeviceRow[d.name] = open;
-        if (open && d.lastRun) loadGroupSteps({ name: d.lastRun });
+        if (open) loadDeviceRuns(d);
       });
     };
 
@@ -1049,7 +1117,12 @@
     $scope.filterExceptions = function () { selectFacet("exception", "Exceptions Found"); };
 
     $scope.facetsShown = false;
-    $scope.toggleFacets = function () { $scope.facetsShown = !$scope.facetsShown; };
+    $scope.toggleFacets = function () {
+      $scope.facetsShown = !$scope.facetsShown;
+      // The panel has no width to measure while it is shut, so the fit pass
+      // has to wait for the digest that opens it.
+      remeasureFacets();
+    };
     $scope.facetTotal = function () {
       return FACET_IDS.reduce(function (n, id) { return n + $scope.facetCount(id); }, 0);
     };
@@ -1182,8 +1255,10 @@
       // The device view draws the per-run step lists too, so an open device
       // row on a still-moving run wants the same forced re-read.
       ($scope.deviceGrid || []).forEach(function (d) {
-        if (!$scope.openDeviceRow[d.name] || !d.lastRun) return;
-        if (live[d.lastRun]) loadGroupSteps({ name: d.lastRun }, { force: true });
+        if (!$scope.openDeviceRow[d.name]) return;
+        (d.runGroups || []).forEach(function (name) {
+          if (live[name]) loadGroupSteps({ name: name }, { force: true });
+        });
       });
       Object.keys($scope.openDevice).forEach(function (k) {
         if (!$scope.openDevice[k]) return;
@@ -1355,6 +1430,9 @@
     $scope.deviceUrlByName = function (name) {
       return recordUrl(DEVICE_MODULE, ($scope.deviceIds || {})[name]);
     };
+    $scope.groupUrlByName = function (name) {
+      return recordUrl(GROUP_MODULE, ($scope.groupIds || {})[name]);
+    };
     $scope.actionUrlByName = function (name) {
       return recordUrl(ACTION_MODULE, ($scope.actionIds || {})[name]);
     };
@@ -1415,6 +1493,79 @@
       }
     }
     $scope._adoptHostSurface = adoptHostSurface;
+
+    /* ---- a collapsed facet row is ONE line ------------------------------
+     *
+     *  FACET_PEEK alone cannot deliver that. Eight chips is two lines of
+     *  run-group names and half a line of statuses, so the cap either wraps
+     *  the row it was meant to bound or wastes the width it was given -- and
+     *  which one depends on the vocabulary, the theme's font and how wide the
+     *  operator made the dashboard tile. None of that is knowable from a
+     *  constant, so it is MEASURED, the same argument as the menu's surface
+     *  colour one function above.
+     *
+     *  The pass runs against a row rendered at the full PEEK, so the chips it
+     *  needs to measure are in the DOM, and it reserves room for the "+N
+     *  more" button before deciding what fits -- a row that fits exactly and
+     *  then wraps its own affordance is the bug, not the fix. An axis whose
+     *  whole vocabulary fits keeps all of it and gets no button.
+     *
+     *  Nothing here reads a scope value the template also writes, and the fit
+     *  is applied inside $apply, so it settles in one extra digest. */
+    var CHIP_GAP = 5;          // .fc-chips gap, in px -- keep with the CSS
+    var MORE_RESERVE = 84;     // widest "+NN more" the button ever draws
+
+    function fitFacetRows() {
+      var doc = $window.document;
+      if (!doc || !doc.querySelectorAll) return;
+      var rows = doc.querySelectorAll(".ztp-rr .rr-facet[data-axis]");
+      var next = {}, changed = false;
+      for (var i = 0; i < rows.length; i++) {
+        var axis = rows[i].getAttribute("data-axis");
+        if (!axis) continue;
+        // An open or an active axis draws in full by design, so there is
+        // nothing to fit and measuring it would record a bogus width.
+        if ($scope.facetOpen[axis] || $scope.facetCount(axis)) continue;
+        var box = rows[i].querySelector(".fc-chips");
+        if (!box) continue;
+        var avail = box.clientWidth;
+        if (!avail) continue;                 // not laid out yet
+        var chips = box.querySelectorAll(".fc-chip");
+        var total = ($scope.vocab[axis] || []).length;
+        var full = countFitting(chips, avail);
+        // Only pay for the button when there is actually something behind it.
+        var fit = (full >= total) ? full : countFitting(chips, avail - MORE_RESERVE);
+        fit = Math.max(1, fit);               // one chip, even if it overflows
+        next[axis] = fit;
+        if ($scope.facetFit[axis] !== fit) changed = true;
+      }
+      if (!changed) return;
+      $scope.facetFit = next;
+      if (!$scope.$$phase && !$scope.$root.$$phase) $scope.$apply();
+    }
+
+    function countFitting(chips, avail) {
+      var used = 0, n = 0;
+      for (var j = 0; j < chips.length; j++) {
+        var w = chips[j].offsetWidth + (j ? CHIP_GAP : 0);
+        if (used + w > avail) break;
+        used += w;
+        n = j + 1;
+      }
+      return n;
+    }
+
+    /** Re-measure from scratch. The stored fit is cleared FIRST so the pass
+     *  runs against a row drawn at the full PEEK -- measuring a row that a
+     *  previous fit already shortened can only ever shrink it further, which
+     *  is how a widened tile would keep the narrow row it was born with. */
+    function remeasureFacets() {
+      if (!$scope.facetsShown) return;
+      $scope.facetFit = {};
+      $timeout(fitFacetRows, 0);
+    }
+    $scope._fitFacetRows = fitFacetRows;
+    $scope._remeasureFacets = remeasureFacets;
     // A handle for the browser tier, which has to REPAINT the host and then
     // ask the widget to look again -- there is no scope to reach from there.
     try { $window.__rrAdopt = adoptHostSurface; } catch (e) { /* sandboxed */ }
@@ -1667,6 +1818,7 @@
         h.push('<div class="headline lvl-' + esc($scope.verdictLine.level) + '">' +
                "<b>" + esc($scope.verdictLine.text) + "</b>");
         if ($scope.verdictLine.detail) h.push("<div>" + esc($scope.verdictLine.detail) + "</div>");
+        if ($scope.narrative) h.push('<p class="narr">' + esc($scope.narrative) + "</p>");
         h.push('<ul class="facts">');
         ($scope.summaryLines || []).forEach(function (l) {
           h.push("<li><span>" + esc(l.label) + "</span><b>" + esc(l.value) + "</b></li>");
@@ -1682,15 +1834,16 @@
       });
       h.push("</div></div>");
 
-      function stepTable(rows, withDevice) {
+      function stepTable(rows, lead) {
         if (!rows || !rows.length) return;
-        h.push("<table><thead><tr>" + (withDevice ? "<th>Device</th>" : "") +
-               "<th>#</th><th>Step name</th><th>Automation action</th>" +
+        var leadHead = lead === "device" ? "Device" : (lead === "group" ? "Run group" : "");
+        h.push("<table><thead><tr>" + (leadHead ? "<th>" + leadHead + "</th>" : "") +
+               "<th>Step#</th><th>Step name</th><th>Automation action</th>" +
                "<th>Action type</th><th>Status</th><th>Output status</th>" +
                "<th>Started - stopped</th><th>Time</th></tr></thead><tbody>");
         rows.forEach(function (st) {
           h.push('<tr class="' + (st.bad ? "bad" : (st.flagged ? "warnrow" : "")) + '">' +
-                 (withDevice ? "<td>" + esc(st.device) + "</td>" : "") +
+                 (leadHead ? "<td>" + esc(lead === "device" ? st.device : (st.group || "")) + "</td>" : "") +
                  "<td>" + esc(st.stepNumber) + "</td><td>" + esc(st.name) +
                  "</td><td>" + esc(st.action) + "</td><td>" + esc(st.trigger) +
                  "</td><td>" + esc(st.status) + "</td><td>" + esc(st.exception) +
@@ -1699,7 +1852,7 @@
           // The message the exception status is asking you to read. On screen
           // it is a hover; on paper a hover is nothing at all.
           if (st.message && st.flagged) {
-            h.push('<tr class="msg"><td colspan="' + (withDevice ? 9 : 8) +
+            h.push('<tr class="msg"><td colspan="' + (leadHead ? 9 : 8) +
                    '">' + esc(st.message) + "</td></tr>");
           }
         });
@@ -1716,7 +1869,7 @@
                  (g.steps.failed ? " &middot; " + g.steps.failed + " failed" : "") +
                  (g.steps.exceptions ? " &middot; " + g.steps.exceptions + " exc" : "") +
                  "</span></div>");
-          stepTable($scope.stepsFor(g), true);
+          stepTable($scope.stepsFor(g), "device");
           h.push("</div>");
         });
         if (!($scope.runsView || []).length) {
@@ -1733,7 +1886,7 @@
                  esc($scope.stamp(d.lastRunStartedAt)) + " &rarr; " +
                  esc(d.lastRunFinishedAt ? $scope.stamp(d.lastRunFinishedAt) : "running") +
                  "</span></div>");
-          stepTable($scope.deviceStepsFor(d), false);
+          stepTable($scope.deviceStepsFor(d), "group");
           h.push("</div>");
         });
         if (!($scope.deviceGrid || []).length) {
@@ -1766,6 +1919,7 @@
       ".headline{flex:1;border:1px solid #e5e7eb;border-left:4px solid #9ca3af;",
       "border-radius:6px;padding:10px 12px;background:#f9fafb}",
       ".headline b{font-size:14px}",
+      ".headline .narr{margin:6px 0 0;font-size:11px;line-height:1.5}",
       ".headline.lvl-failed{border-left-color:#dc2626}",
       ".headline.lvl-running{border-left-color:#0284c7}",
       ".headline.lvl-exception{border-left-color:#d97706}",

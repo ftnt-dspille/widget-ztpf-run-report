@@ -2100,6 +2100,9 @@
             // is by the run's start, not by whichever fact was walked last.
             lastRun: "", lastRunAt: 0, lastRunStartedAt: 0, lastRunFinishedAt: 0,
             lastRunStatus: "", lastRunVerdict: "",
+            // name -> start time. Kept (as a sorted ARRAY below) because an
+            // expanded device row lists its steps from every run group it
+            // appears in, not only from its last one.
             runNames: {}
           };
         }
@@ -2113,8 +2116,8 @@
         else if (PENDING[f.status]) row.pending += f.steps;
         else row.unknown += f.steps;
         if (f.exception === "Exceptions Found") row.exceptions += f.steps;
-        if (!row.runNames[g.name]) { row.runNames[g.name] = true; row.runs += 1; }
         var at = Number(g.startedAt) || Number(g.createDate) || 0;
+        if (!row.runNames[g.name]) { row.runNames[g.name] = at || 1; row.runs += 1; }
         if (!row.lastRun || at > row.lastRunAt) {
           row.lastRun = g.name;
           row.lastRunAt = at;
@@ -2128,6 +2131,11 @@
     });
     return Object.keys(byDevice).map(function (k) {
       var r = byDevice[k];
+      // Newest run first, which is the order the expanded row reads in: the
+      // run you are most likely looking for is the one at the top.
+      r.runGroups = Object.keys(r.runNames).sort(function (a, b) {
+        return (r.runNames[b] - r.runNames[a]) || a.localeCompare(b);
+      });
       delete r.runNames;
       r.percent = r.steps ? Math.round(r.complete / r.steps * 100) : 0;
       // The device row's verdict is about THE RUN it last took part in, which
@@ -2171,6 +2179,247 @@
       .sort(function (a, b) { return a.stepNumber - b.stepNumber; });
   }
   R.deviceStepRows = deviceStepRows;
+
+  /** Every step this device took across EVERY run group in the filtered
+   *  window, newest run first.
+   *
+   *  The device row used to list only its LAST run, which made the grid a
+   *  worse answer than the run view for the one question it is the right
+   *  shape for: what has happened to this box lately. A device that ran in
+   *  four dispatches showed the steps of one of them and gave no sign that
+   *  the other three existed.
+   *
+   *  Each row is stamped with the run group it came from, because once the
+   *  rows span several runs the step number alone no longer says which
+   *  sequence it belongs to -- that is the column the grid now draws first.
+   *
+   *  `filterRows` is the caller's chip pass, applied per run before the
+   *  device cut, so the grid shows exactly what the filter panel above it
+   *  claims is in scope. A run whose steps have not been fetched yet is
+   *  skipped rather than treated as empty. */
+  function deviceStepRowsAcross(runNames, byRun, device, filterRows) {
+    var out = [];
+    (runNames || []).forEach(function (name) {
+      var all = (byRun || {})[name];
+      if (!all) return;
+      deviceStepRows(filterRows ? filterRows(all, name) : all, device)
+        .forEach(function (r) { out.push(shallow({ group: name }, r)); });
+    });
+    return out;
+  }
+  R.deviceStepRowsAcross = deviceStepRowsAcross;
+
+  /* ====================================================================
+     THE HEADLINE NARRATIVE
+     ====================================================================
+
+     One varied paragraph over the filtered window, in place of a fixed
+     sentence nobody reads twice.
+
+     WHAT IT IS ALLOWED TO SAY. Every clause below is a reading of the fact
+     cube that is already on screen. The variation is a SELECTION among true
+     observations, never an invention of one: an observation whose data is
+     missing, or whose answer is not actually interesting (a "most common"
+     with nothing to be more common than), is not in the pool to be picked at
+     all. That is the whole safety argument for making a dashboard chatty --
+     a sentence that is sometimes wrong is worse than no sentence, because
+     the reader cannot tell which load they are on.
+
+     WHAT IT CANNOT SAY. Anything needing the step's output TEXT -- "the most
+     verbose output was..." -- is deliberately absent. outputText is a
+     document per step and is fetched only by an export asked for by name;
+     guessing at it from the row counts would be the one clause here that is
+     not a reading of anything.
+
+     It is computed once per filter pass and stored. Calling it from a
+     template expression would return a new string every digest, which is
+     $rootScope:infdig -- twice this widget's bug.  */
+
+  function narrBucket(map, key, f) {
+    if (!key || key === NO_VALUE) return;
+    var b = map[key] || (map[key] = { name: key, steps: 0, seconds: 0,
+                                      failed: 0, exceptions: 0 });
+    b.steps += f.steps;
+    b.seconds += f.seconds;
+    if (f.status === "Fail") b.failed += f.steps;
+    if (f.exception === "Exceptions Found") b.exceptions += f.steps;
+  }
+
+  /** The biggest bucket by `key`, or null when nothing scores above zero --
+   *  or when only ONE bucket exists, because "the most common of one" is a
+   *  sentence that tells the reader nothing they could not see. */
+  function narrTop(map, key, needsRivals) {
+    var all = Object.keys(map).map(function (k) { return map[k]; });
+    if (!all.length) return null;
+    if (needsRivals && all.length < 2) return null;
+    all.sort(function (a, b) { return (b[key] - a[key]) || a.name.localeCompare(b.name); });
+    return all[0][key] > 0 ? all[0] : null;
+  }
+
+  function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+
+  /** "5 days", "3 hours", "12 minutes" -- the age of a timestamp, for the
+   *  openers that lead with when rather than with what. */
+  function ageWords(secs, nowSecs) {
+    var d = Math.max(0, (nowSecs || 0) - (Number(secs) || 0));
+    if (d < 90 * 60) return plural(Math.max(1, Math.round(d / 60)), "minute");
+    if (d < 36 * 3600) return plural(Math.max(1, Math.round(d / 3600)), "hour");
+    return plural(Math.max(1, Math.round(d / 86400)), "day");
+  }
+
+  function narrStamp(secs) {
+    var d = new Date((Number(secs) || 0) * 1000);
+    return dmy(d) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+
+  /** Roll the window up into the handful of superlatives the narrative is
+   *  allowed to draw on. Exported so a test can assert the reading without
+   *  going through the sentence-picking. */
+  function narrativeFacts(view) {
+    var rows = view || [];
+    var trig = {}, dev = {}, act = {};
+    var firstAt = 0, longest = null;
+    rows.forEach(function (g) {
+      var at = Number(g.startedAt) || 0;
+      if (at && (!firstAt || at < firstAt)) firstAt = at;
+      if ((Number(g.seconds) || 0) > 0 &&
+          (!longest || g.seconds > longest.seconds)) longest = g;
+      (g.factsView || []).forEach(function (f) {
+        narrBucket(trig, f.trigger, f);
+        narrBucket(dev, f.device, f);
+        narrBucket(act, f.action, f);
+      });
+    });
+    // Slowest is an AVERAGE, not a total: a type that ran two hundred quick
+    // steps is not slower than one that ran a single firmware upgrade.
+    Object.keys(trig).forEach(function (k) {
+      trig[k].avg = trig[k].steps ? Math.round(trig[k].seconds / trig[k].steps) : 0;
+    });
+    Object.keys(act).forEach(function (k) {
+      act[k].avg = act[k].steps ? Math.round(act[k].seconds / act[k].steps) : 0;
+    });
+    Object.keys(dev).forEach(function (k) {
+      dev[k].problems = dev[k].failed + dev[k].exceptions;
+    });
+    return {
+      firstAt: firstAt,
+      longestRun: longest,
+      commonType: narrTop(trig, "steps", true),
+      slowestType: narrTop(trig, "avg", true),
+      slowestAction: narrTop(act, "avg", true),
+      excType: narrTop(trig, "exceptions", false),
+      failType: narrTop(trig, "failed", false),
+      busiestDevice: narrTop(dev, "steps", true),
+      worstDevice: narrTop(dev, "problems", false),
+      busiestAction: narrTop(act, "steps", true)
+    };
+  }
+  R.narrativeFacts = narrativeFacts;
+
+  /** The paragraph. `opts`: {rangeLabel, now, rand} -- `rand` injected so a
+   *  test can pin which sentence comes out, `now` so "5 days ago" is not a
+   *  reading of the wall clock in a fixture. */
+  function reportNarrative(view, s, opts) {
+    var rows = view || [];
+    var sum = s || {};
+    var o = opts || {};
+    var rand = o.rand || Math.random;
+    var now = o.now || Math.floor(Date.now() / 1000);
+    var label = o.rangeLabel || "";
+    if (!rows.length) return "";
+
+    var F = narrativeFacts(rows);
+    function pick(pool) { return pool[Math.floor(rand() * pool.length) % pool.length]; }
+
+    var nRuns = sum.runs || rows.length;
+    var runs = plural(nRuns, "run group");
+    var have = nRuns === 1 ? "has" : "have";
+    var steps = plural(sum.steps || 0, "step");
+    var devs = plural(sum.devices || 0, "device");
+    var types = plural(sum.triggers || 0, "action type");
+
+    // ---- the opener: the same counts, said four different ways ----------
+    var openers = [];
+    if (F.firstAt) {
+      openers.push("Starting " + narrStamp(F.firstAt) + ", " + runs + " " + have + " run " +
+                   steps + " on " + devs + " with " + types + ".");
+      openers.push(ageWords(F.firstAt, now) + " ago this window opened: " + steps +
+                   " on " + devs + ", in " + runs + ".");
+    }
+    if (label) {
+      openers.push("The last " + label + " holds " + steps + " across " + runs +
+                   " and " + devs + ".");
+    }
+    openers.push("Across " + runs + ", " + devs + " " +
+                 ((sum.devices || 0) === 1 ? "has" : "have") + " taken " + steps +
+                 " of " + types.replace(/^(\d+) /, "$1 different ") + ".");
+
+    // ---- the highlights: only what is true of THIS window ---------------
+    // Keyed by subject so two clauses about the same thing cannot both be
+    // picked -- "the most common type was X, and the slowest was X" reads as
+    // a bug even when both halves are correct.
+    var pool = [];
+    function add(key, text, name) {
+      if (text) pool.push({ key: key, name: name || "", text: text });
+    }
+
+    if (F.commonType) {
+      add("common", "The most common action type was " + F.commonType.name +
+          " at " + plural(F.commonType.steps, "step") + ".", F.commonType.name);
+    }
+    if (F.slowestType && F.slowestType.avg > 0) {
+      add("slow", "The slowest action type was " + F.slowestType.name +
+          ", averaging " + humanSeconds(F.slowestType.avg) + " a step.", F.slowestType.name);
+    }
+    if (F.slowestAction && F.slowestAction.avg > 0) {
+      add("slow", "The slowest automation action was " + F.slowestAction.name +
+          " at " + humanSeconds(F.slowestAction.avg) + " a step.", F.slowestAction.name);
+    }
+    if (F.busiestAction) {
+      add("common", "Most of the work was " + F.busiestAction.name +
+          " (" + plural(F.busiestAction.steps, "step") + ").", F.busiestAction.name);
+    }
+    if (F.excType) {
+      add("exception", "The action type raising the most exceptions was " +
+          F.excType.name + ", with " + plural(F.excType.exceptions, "step") +
+          " worth reading.", F.excType.name);
+    }
+    if (F.failType) {
+      add("failure", "Failures cluster in " + F.failType.name + " -- " +
+          plural(F.failType.failed, "step") + " of it did not finish.", F.failType.name);
+    }
+    if (F.worstDevice) {
+      add("device", "The device with the most to answer for was " +
+          F.worstDevice.name + " (" + plural(F.worstDevice.problems, "step") +
+          " failed or flagged).", F.worstDevice.name);
+    } else if (F.busiestDevice) {
+      add("device", F.busiestDevice.name + " carried the most steps, " +
+          F.busiestDevice.steps + " of them.", F.busiestDevice.name);
+    }
+    if (F.longestRun) {
+      add("run", "The longest dispatch was " + F.longestRun.name + ", " +
+          humanSeconds(F.longestRun.seconds) + " end to end.", F.longestRun.name);
+    }
+    if (!sum.failed && !sum.exceptions && sum.steps) {
+      add("clean", "Nothing failed and nothing raised an exception.");
+    }
+
+    var out = [pick(openers)];
+    var usedKeys = {}, usedNames = {};
+    // Two highlights at most. A third turns a paragraph worth reading into a
+    // list worth skipping, which is the wall this panel replaced.
+    for (var i = 0; i < 2 && pool.length; i++) {
+      var choice = pick(pool);
+      usedKeys[choice.key] = true;
+      if (choice.name) usedNames[choice.name] = true;
+      out.push(choice.text);
+      pool = pool.filter(function (c) {
+        return !usedKeys[c.key] && !(c.name && usedNames[c.name]);
+      });
+    }
+    return out.join(" ");
+  }
+  R.reportNarrative = reportNarrative;
 
   /** THE NARRATIVE SUMMARY -- the left-hand panel.
    *

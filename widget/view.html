@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.22/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.23/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -78,6 +78,10 @@
 .ztp-rr .rr-headline .hl-text { font-size: 19px; font-weight: 600; line-height: 1.25; }
 .ztp-rr .rr-headline .hl-detail { font-size: var(--rr-t-body); opacity: .75; margin-top: 5px; }
 .ztp-rr .rr-headline .hl-cta { margin-top: 10px; }
+/* The narrative reads as prose, so it gets prose measure and leading rather
+   than the tight label/number rhythm of the facts list under it. */
+.ztp-rr .rr-headline .hl-narr { font-size: var(--rr-t-body); line-height: 1.55; margin: 8px 0 0;
+  opacity: .92; max-width: 78ch; }
 .ztp-rr .lvl-failed .hl-n { color: var(--rr-fail); }
 .ztp-rr .lvl-running .hl-n { color: var(--rr-run); }
 .ztp-rr .lvl-healthy .hl-n { color: var(--rr-ok); }
@@ -272,6 +276,15 @@
 .ztp-rr .rr-facet .fc-label { flex: 0 0 116px; font-size: var(--rr-t-micro); text-transform: uppercase;
   letter-spacing: .06em; opacity: .55; }
 .ztp-rr .rr-facet .fc-chips { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; min-width: 0; }
+/* A SHUT axis is one line. The controller measures how many chips fit and
+   hands back that many, so this only has to stop a rounding error from
+   spilling onto a second row. An OPEN axis wraps as it always did -- that is
+   what opening it is for. */
+.ztp-rr .rr-facet.fc-shut .fc-chips { flex-wrap: nowrap; overflow: hidden; }
+/* The measurement adds up offsetWidth, so the chips must not then shrink to
+   fit -- a shrunk chip makes the arithmetic that placed it wrong. */
+.ztp-rr .rr-facet.fc-shut .fc-chip,
+.ztp-rr .rr-facet.fc-shut .fc-more { flex: 0 0 auto; }
 .ztp-rr .fc-chip { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ztp-rr .fc-chip .fc-n { font-size: 10px; opacity: .55; }
 .ztp-rr .fc-chip.on .fc-n { opacity: .85; }
@@ -287,6 +300,7 @@
 .ztp-rr table.rr-steps tr.bad td { background: rgba(242,85,90,.07); }
 .ztp-rr table.rr-steps tr.flagged td { background: rgba(240,166,58,.07); }
 .ztp-rr table.rr-steps .c-n, .ztp-rr table.rr-steps .c-t { width: 1%; white-space: nowrap; text-align: right; }
+.ztp-rr table.rr-steps .c-grp { max-width: 170px; }
 .ztp-rr table.rr-steps .c-st, .ztp-rr table.rr-steps .c-exc { width: 1%; white-space: nowrap; }
 .ztp-rr table.rr-steps .c-dev { width: 1%; white-space: nowrap; }
 /* The report-dropdown column. 1% + nowrap is the table idiom for "as narrow
@@ -560,7 +574,11 @@
   color: inherit; opacity: .35; text-decoration: none; cursor: pointer; }
 .ztp-rr .rr-open:hover { opacity: 1; color: var(--rr-accent); }
 
-/* The step number is a handle, not another number in the row. */
+/* The step number is a handle, not another number in the row -- and the
+   whole handle, arrow included, is one link. */
+.ztp-rr .stepno-link { text-decoration: none; color: inherit; white-space: nowrap; cursor: pointer; }
+.ztp-rr .stepno-link:hover .stepno { background: var(--rr-accent); color: #fff; }
+.ztp-rr .stepno-link:hover .rr-open { opacity: 1; color: var(--rr-accent); }
 .ztp-rr .stepno { display: inline-block; min-width: 18px; padding: 0 4px; border-radius: 3px;
   background: var(--rr-hover); font-weight: 600; text-align: center; }
 
@@ -692,6 +710,11 @@
         <div class="hl-body">
           <div class="hl-text" data-testid="rr-headline-text">{{ verdictLine.text }}</div>
           <div class="hl-detail" data-ng-if="verdictLine.detail">{{ verdictLine.detail }}</div>
+          <!-- THE NARRATIVE. Picked at random from the observations that are
+               actually true of this window, so it must be computed in
+               applyFilter and only READ here: an expression that returns a
+               new string every digest never settles. -->
+          <p class="hl-narr" data-ng-if="narrative" data-testid="rr-narrative">{{ narrative }}</p>
           <!-- Precomputed in applyFilter, never built in this expression: an
                ng-repeat over a function that returns a fresh array is
                $rootScope:infdig, which presents as a page that renders its
@@ -793,8 +816,12 @@
          the axes independently would keep runs whose step list then comes up
          empty. -->
     <div class="rr-facets" id="rr-facets-panel" data-ng-if="facetsShown" data-testid="rr-facets">
+      <!-- data-axis is read by the fit pass in the controller, which
+           measures how many chips fit on ONE line before the row wraps. -->
       <div class="rr-facet" data-ng-repeat="f in FACETS track by f.id"
-           data-ng-if="vocab[f.id].length" data-testid="rr-facet-{{f.id}}">
+           data-ng-if="vocab[f.id].length" data-axis="{{f.id}}"
+           data-ng-class="{'fc-shut': !facetOpen[f.id] && !facetCount(f.id)}"
+           data-testid="rr-facet-{{f.id}}">
         <span class="fc-label" title="{{ f.hint }}">{{ f.label }}</span>
         <span class="fc-chips">
           <button class="chip fc-chip" data-ng-repeat="v in facetShown(f.id) track by v.name"
@@ -802,7 +829,7 @@
                   data-ng-click="facetToggle(f.id, v.name)"
                   title="{{ v.count }} run group{{ v.count === 1 ? '' : 's' }}"
                   data-testid="rr-facet-{{f.id}}-chip">{{ v.name }}<span class="fc-n">{{ v.count }}</span></button>
-          <button class="fc-more" data-ng-if="facetCollapsible(f.id)"
+          <button class="fc-more fc-more-open" data-ng-if="facetCollapsible(f.id)"
                   data-ng-click="facetExpand(f.id)"
                   data-testid="rr-facet-{{f.id}}-more">+{{ facetMore(f.id) }} more</button>
           <button class="fc-more" data-ng-if="facetOpen[f.id] && !facetCount(f.id) && facetMore(f.id) > 0"
@@ -925,7 +952,7 @@
             <thead><tr>
               <th class="c-x"></th>
               <th class="c-dev">Device</th>
-              <th class="c-n">#</th>
+              <th class="c-n">Step#</th>
               <th class="c-step">Step name</th>
               <th class="c-act">Automation action</th>
               <th class="c-trg">Action type</th>
@@ -964,13 +991,19 @@
                      title="Open Record" data-testid="rr-step-device-link">&#8599;</a>
                 </td>
                 <!-- The step NUMBER is the step's identity inside its run, so
-                     it is the thing the record arrow belongs to. Boxed and
-                     mono so it reads as a handle rather than as one more
-                     number in a row full of them. -->
-                <td class="c-n"><span class="stepno mono">{{ st.stepNumber }}</span><a class="rr-open"
-                    data-ng-if="stepUrl(st)" data-ng-href="{{ stepUrl(st) }}"
+                     it is the thing the record arrow belongs to -- and, unlike
+                     every other cell in this row, it is not a filter, so there
+                     is no second meaning for a click to be confused with. The
+                     number and the arrow are therefore ONE link rather than a
+                     label sitting next to a separate target: two hit areas an
+                     ellipsis apart, doing the same thing, is a control the
+                     reader has to aim at. -->
+                <td class="c-n"><a class="stepno-link" data-ng-if="stepUrl(st)"
+                    data-ng-href="{{ stepUrl(st) }}"
                     data-ng-click="openRecord(stepUrl(st), $event)"
-                    title="Open Record" data-testid="rr-step-link">&#8599;</a></td>
+                    title="Open Record" data-testid="rr-step-link"><span
+                    class="stepno mono">{{ st.stepNumber }}</span><span class="rr-open">&#8599;</span></a><span
+                    class="stepno mono" data-ng-if="!stepUrl(st)">{{ st.stepNumber }}</span></td>
                 <td class="c-step ell" title="{{ st.name }}">{{ st.name }}</td>
                 <td class="c-act">
                   <button class="cell-filter ell" data-ng-click="facetToggle('action', st.action)"
@@ -1190,7 +1223,11 @@
                  data-testid="rr-device-steps">
             <thead><tr>
               <th class="c-x"></th>
-              <th class="c-n">#</th>
+              <!-- Where the device sits in the run view. These rows span every
+                   run group this device appears in, so the step number alone
+                   no longer says which sequence a row belongs to. -->
+              <th class="c-grp">Run group</th>
+              <th class="c-n">Step#</th>
               <th class="c-step">Step name</th>
               <th class="c-act">Automation action</th>
               <th class="c-trg">Action type</th>
@@ -1211,14 +1248,30 @@
                           title="Show this step's report"
                           data-testid="rr-device-step-toggle">&#9656;</button>
                 </td>
+                <td class="c-grp">
+                  <button class="cell-filter ell" data-ng-click="facetToggle('group', st.group)"
+                          data-ng-class="{on: facetOn('group', st.group)}"
+                          data-testid="rr-device-step-group"
+                          title="{{ st.group }} -- click to filter">{{ st.group }}</button>
+                  <a class="rr-open" data-ng-if="groupUrlByName(st.group)"
+                     data-ng-href="{{ groupUrlByName(st.group) }}"
+                     data-ng-click="openRecord(groupUrlByName(st.group), $event)"
+                     title="Open Record" data-testid="rr-device-step-group-link">&#8599;</a>
+                </td>
                 <!-- The step NUMBER is the step's identity inside its run, so
-                     it is the thing the record arrow belongs to. Boxed and
-                     mono so it reads as a handle rather than as one more
-                     number in a row full of them. -->
-                <td class="c-n"><span class="stepno mono">{{ st.stepNumber }}</span><a class="rr-open"
-                    data-ng-if="stepUrl(st)" data-ng-href="{{ stepUrl(st) }}"
+                     it is the thing the record arrow belongs to -- and, unlike
+                     every other cell in this row, it is not a filter, so there
+                     is no second meaning for a click to be confused with. The
+                     number and the arrow are therefore ONE link rather than a
+                     label sitting next to a separate target: two hit areas an
+                     ellipsis apart, doing the same thing, is a control the
+                     reader has to aim at. -->
+                <td class="c-n"><a class="stepno-link" data-ng-if="stepUrl(st)"
+                    data-ng-href="{{ stepUrl(st) }}"
                     data-ng-click="openRecord(stepUrl(st), $event)"
-                    title="Open Record" data-testid="rr-device-step-link">&#8599;</a></td>
+                    title="Open Record" data-testid="rr-device-step-link"><span
+                    class="stepno mono">{{ st.stepNumber }}</span><span class="rr-open">&#8599;</span></a><span
+                    class="stepno mono" data-ng-if="!stepUrl(st)">{{ st.stepNumber }}</span></td>
                 <td class="c-step ell" title="{{ st.name }}">{{ st.name }}</td>
                 <td class="c-act">
                   <button class="cell-filter ell" data-ng-click="facetToggle('action', st.action)"
@@ -1251,7 +1304,7 @@
               </tr>
               <tr data-ng-repeat-end data-ng-if="isStepOpen(st)" class="step-doc-row"
                   data-testid="rr-device-step-doc-row">
-                <td colspan="9">
+                <td colspan="10">
                   <div class="ph-state" data-ng-if="stepDocStatus(st) === 'loading'">Loading report...</div>
                   <div class="ph-err" data-ng-if="stepDocStatus(st) === 'error'">
                     {{ stepDocMessage(st) }}
@@ -1274,7 +1327,7 @@
 
           <div class="ph-state" data-ng-if="deviceStepState(d) === 'ok' && !deviceStepsFor(d).length"
                data-testid="rr-device-steps-empty">
-            No step of this device's last run matches the current filters.
+            No step of this device matches the current filters.
           </div>
         </div>
       </div>
