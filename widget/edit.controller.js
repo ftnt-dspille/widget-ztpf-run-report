@@ -8,25 +8,49 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("editZtpRunReport107DevCtrl", editZtpRunReport107DevCtrl);
+    .controller("editZtpRunReport1033DevCtrl", editZtpRunReport1033DevCtrl);
 
   // `config` is the SAVED config, injected -- not handed over on $scope. Without
   // it the editor shows stale defaults every time it reopens and closes the
   // modal with a fresh object, silently discarding the user's saved choices.
-  editZtpRunReport107DevCtrl.$inject = ["$scope", "$uibModalInstance", "config"];
+  editZtpRunReport1033DevCtrl.$inject = ["$scope", "$uibModalInstance", "config"];
 
-  function editZtpRunReport107DevCtrl($scope, $uibModalInstance, config) {
+  function editZtpRunReport1033DevCtrl($scope, $uibModalInstance, config) {
     var defaults = {
       title: "ZTP Run Report",
       scope: "latest",
+      layout: "groups",
       runGroupLimit: 25,
       stepPage: 1000,
       groupPage: 500,
       refreshSecs: 0,
       showTrend: true,
-      showRunGroups: true
+      showRunGroups: true,
+      openInNewTab: true,
+      autoExpandGroups: 1,
+      prefetchDevices: 4,
+      range: "7d",
+      showTags: true
     };
     $scope.config = angular.extend({}, defaults, config || {}, $scope.config || {});
+    // Which reading the dashboard OPENS with. All three stay reachable from the
+    // widget's own switcher -- this only picks the default.
+    $scope.LAYOUT_IDS = ["groups", "answer", "console", "grid"];
+    $scope.layoutOptions = [
+      { v: "groups",  label: "Runs -- run group, then its devices, then their phases" },
+      { v: "answer",  label: "Answer -- lead with what needs attention" },
+      { v: "console", label: "Console -- fleet list beside per-device detail" },
+      { v: "grid",    label: "Grid -- one card per device" }
+    ];
+    // Mirrors ztpReport.RANGES. The edit modal must not depend on the view's
+    // asset bundle being loaded, so the list is restated rather than imported.
+    $scope.rangeOptions = [
+      { id: "24h", label: "Last 24 hours" },
+      { id: "7d",  label: "Last 7 days" },
+      { id: "30d", label: "Last 30 days" },
+      { id: "90d", label: "Last 90 days" },
+      { id: "all", label: "All time" }
+    ];
     $scope.scopeOptions = [
       { v: "latest", label: "Latest run group per device (recommended)" },
       { v: "all", label: "Every run in the fetched history" }
@@ -59,10 +83,18 @@
     $scope.save = function () {
       // Coerce the numeric fields: an <input type=number> hands back a string
       // when the user types, and the view does arithmetic on these.
-      ["runGroupLimit", "stepPage", "groupPage", "refreshSecs"].forEach(function (k) {
-        $scope.config[k] = Number($scope.config[k]) || defaults[k];
+      ["runGroupLimit", "stepPage", "groupPage", "refreshSecs",
+       "autoExpandGroups", "prefetchDevices"].forEach(function (k) {
+          // `|| defaults[k]` would turn a deliberate 0 back into the default,
+        // and 0 is a real answer on two of these fields -- "manual refresh
+        // only", "open no runs". A BLANK field still means "use the default",
+        // so empty string and NaN fall back while an explicit 0 survives.
+        var raw = $scope.config[k];
+        var n = (raw === "" || raw == null) ? NaN : Number(raw);
+        $scope.config[k] = isFinite(n) && n >= 0 ? n : defaults[k];
       });
       if (["latest", "all"].indexOf($scope.config.scope) === -1) $scope.config.scope = "latest";
+      if ($scope.LAYOUT_IDS.indexOf($scope.config.layout) === -1) $scope.config.layout = "groups";
       return closeModal($scope.config, false);
     };
     $scope.cancel = function () {
