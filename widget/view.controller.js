@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1023DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1033DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1023DevCtrl", ztpRunReport1023DevCtrl);
+    .controller("ztpRunReport1033DevCtrl", ztpRunReport1033DevCtrl);
 
-  ztpRunReport1023DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce"];
+  ztpRunReport1033DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce", "$location"];
 
-  function ztpRunReport1023DevCtrl($scope, config, $http, $window, $timeout, $q, $sce) {
+  function ztpRunReport1033DevCtrl($scope, config, $http, $window, $timeout, $q, $sce, $location) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -76,11 +76,15 @@
     // on the page counts device-runs inside the filtered window -- two
     // different questions stacked on one screen, which is exactly how a KPI
     // tile came to read "0 failed" above a list with two failures in it.
+    // Charts sits FIRST, to the left of the two table pivots -- it is a third
+    // reading of the same filtered cube (over time, and by facet), not a
+    // fourth thing bolted onto the end of the list.
     $scope.LAYOUTS = [
-      { id: "groups", label: "Run Groups", hint: "Run group -> its steps" },
-      { id: "grid",   label: "Devices",    hint: "Device -> the steps of its last run" }
+      { id: "charts", label: "Charts",     hint: "Steps over time, and by facet", icon: "charts" },
+      { id: "groups", label: "Run Groups", hint: "Run group -> its steps",        icon: "groups" },
+      { id: "grid",   label: "Devices",    hint: "Device -> the steps of its last run", icon: "grid" }
     ];
-    var LAYOUT_IDS = ["groups", "grid"];
+    var LAYOUT_IDS = ["charts", "groups", "grid"];
     // Runs is the default because a ZTP device is almost never interesting on
     // its own: it was dispatched as part of a batch, and "did MY run work" is
     // the question. The flat layouts stay for fleet-wide sweeps.
@@ -92,9 +96,111 @@
       // Switching to the device view needs the step rows its drill-downs are
       // built from. They are cached per run, so this is a no-op once warm.
       if (id === "grid") loadDeviceGridSteps();
+      writeUrlState();
       snapshot();
     };
     $scope.isLayout = function (id) { return $scope.layout === id; };
+
+    // ---- Charts layout: which chart cards are minimized -------------------
+    // Kept in the URL, not just in scope -- a minimized chart is a reading
+    // preference for THIS dashboard link (an operator's "just show me the
+    // pie charts" bookmark), and it has to survive a page reload and a
+    // dashboard refresh (which remounts the whole controller, see the SESSION
+    // note below) the same way. `history.replaceState` never touches the
+    // widget's own network history and never fires a navigation, so it cannot
+    // interfere with the host dashboard's own routing.
+    var CHARTS_MIN_PARAM = "rrChartsMin";
+    function readChartsMinFromUrl() {
+      var out = {};
+      try {
+        var qs = ($window.location && $window.location.search) || "";
+        var m = qs.match(new RegExp("[?&]" + CHARTS_MIN_PARAM + "=([^&]*)"));
+        if (!m) return out;
+        decodeURIComponent(m[1]).split(",").forEach(function (id) {
+          if (id) out[id] = true;
+        });
+      } catch (e) { /* no location, or a sandboxed frame -- start blank */ }
+      return out;
+    }
+    $scope.chartsMinimized = readChartsMinFromUrl();
+    function writeChartsMinToUrl() {
+      try {
+        if (!$window.history || !$window.history.replaceState || !$window.location) return;
+        var ids = Object.keys($scope.chartsMinimized).filter(function (id) {
+          return $scope.chartsMinimized[id];
+        });
+        var loc = $window.location;
+        var qs = (loc.search || "").replace(
+          new RegExp("[?&]" + CHARTS_MIN_PARAM + "=[^&]*"), "");
+        if (ids.length) {
+          qs += (qs ? "&" : "?") + CHARTS_MIN_PARAM + "=" + encodeURIComponent(ids.join(","));
+        }
+        $window.history.replaceState(null, "", loc.pathname + qs + (loc.hash || ""));
+      } catch (e) { /* sandboxed iframe with no history API -- state stays in scope only */ }
+    }
+    $scope.isChartMinimized = function (id) { return !!$scope.chartsMinimized[id]; };
+    $scope.toggleChartMin = function (id) {
+      $scope.chartsMinimized[id] = !$scope.chartsMinimized[id];
+      if (!$scope.chartsMinimized[id]) delete $scope.chartsMinimized[id];
+      writeChartsMinToUrl();
+      snapshot();
+    };
+
+    // ---- Charts layout: focus one chart full-width ------------------------
+    // Same URL-survives-a-remount treatment as chartsMinimized, but a single
+    // id rather than a set -- only one chart can be "the" chart at a time.
+    // Focusing does not clear that chart's OWN minimized flag test -- a
+    // focused chart is always shown open, so isChartMinimized is simply never
+    // consulted for it (see the template gate).
+    var CHART_FOCUS_PARAM = "rrChartFocus";
+    function readChartFocusFromUrl() {
+      try {
+        var qs = ($window.location && $window.location.search) || "";
+        var m = qs.match(new RegExp("[?&]" + CHART_FOCUS_PARAM + "=([^&]*)"));
+        return m ? decodeURIComponent(m[1]) : "";
+      } catch (e) { return ""; }
+    }
+    $scope.chartFocus = readChartFocusFromUrl();
+    // A focus link is a link INTO the charts layout, not just a hint for once
+    // you get there -- `layout` defaults to "groups" (see above), so a bare
+    // rrChartFocus param would land on the run-group table with the chart it
+    // named never mounted at all. The reverse case (chartsMinimized set,
+    // chartFocus empty) is left alone: a minimized chart is a preference for
+    // WHEN you do open Charts, not a reason to force you there.
+    if ($scope.chartFocus) $scope.layout = "charts";
+    function writeChartFocusToUrl() {
+      try {
+        if (!$window.history || !$window.history.replaceState || !$window.location) return;
+        var loc = $window.location;
+        var qs = (loc.search || "").replace(
+          new RegExp("[?&]" + CHART_FOCUS_PARAM + "=[^&]*"), "");
+        if ($scope.chartFocus) {
+          qs += (qs ? "&" : "?") + CHART_FOCUS_PARAM + "=" + encodeURIComponent($scope.chartFocus);
+        }
+        $window.history.replaceState(null, "", loc.pathname + qs + (loc.hash || ""));
+      } catch (e) { /* sandboxed iframe with no history API -- state stays in scope only */ }
+    }
+    $scope.isChartFocused = function (id) { return $scope.chartFocus === id; };
+    $scope.hasChartFocus = function () { return !!$scope.chartFocus; };
+    $scope.toggleChartFocus = function (id) {
+      $scope.chartFocus = ($scope.chartFocus === id) ? "" : id;
+      writeChartFocusToUrl();
+      snapshot();
+    };
+
+    // ---- Charts layout: which pie slice is under the pointer ---------------
+    // A hover PREFERENCE, not a filter -- never touches `facet`, never
+    // survives a remount, never goes in the URL. It exists purely so the
+    // donut's own hollow centre can echo the slice's label back at the
+    // reader: hovering a fifteen-way pie and reading the legend by eye
+    // (matching a colour swatch across a gap) is the thing this replaces.
+    $scope.pieHover = {};                // facetId -> {label, value} | undefined
+    $scope.setPieHover = function (facetId, label, value) {
+      $scope.pieHover[facetId] = { label: label, value: value };
+    };
+    $scope.clearPieHover = function (facetId) {
+      delete $scope.pieHover[facetId];
+    };
 
     // `loading` means THERE IS NOTHING TO SHOW -- it blanks the body. A timed
     // refresh must never set it: the data on screen is still true while the
@@ -132,6 +238,11 @@
       { id: "group",     label: "Run group",        hint: "Which dispatches to show" },
       { id: "status",    label: "Step status",      hint: "How the step ended" },
       { id: "exception", label: "Step exception",   hint: "Whether the step's output was clean" },
+      // HOW LONG IT TOOK, bucketed -- see R.DURATIONS for why the edges are
+      // fixed rather than computed. Directly under the exception axis because
+      // it answers the same shape of question: not "what ran" but "what about
+      // the way it ran is worth a second look".
+      { id: "duration",  label: "Step time",        hint: "How long the step took to run" },
       // The step's triggerKey: what KIND of automation it was. An action is a
       // sequence of steps of several kinds, so this axis finds every firmware
       // push across the actions that merely contain one. It sits ABOVE the
@@ -141,6 +252,19 @@
       { id: "device",    label: "Device",           hint: "Every device that appears in these runs" }
     ];
     var FACET_IDS = $scope.FACETS.map(function (f) { return f.id; });
+    var FACET_BY_ID = {};
+    $scope.FACETS.forEach(function (f) { FACET_BY_ID[f.id] = f; });
+    // CHARTS reads the same facets in a different LAYOUT: the three
+    // "which dispatch/tag/box" axes are their own row because they identify
+    // WHO ran, and the rest -- how it went -- sit in a second row below
+    // them. Reordering FACETS itself would also reorder the filter panel's
+    // rows, which nobody asked for; these are template-only view orders,
+    // each rendered into its OWN grid so the split is a real row break, not
+    // just a DOM-order hint an auto-fit grid is free to ignore.
+    $scope.CHART_FACETS_TOP = ["tag", "group", "device"].map(function (id) { return FACET_BY_ID[id]; });
+    $scope.CHART_FACETS_BOTTOM = $scope.FACETS.filter(function (f) {
+      return ["tag", "group", "device"].indexOf(f.id) < 0;
+    });
     function blankFacets() {
       var o = {};
       FACET_IDS.forEach(function (id) { o[id] = {}; });
@@ -260,10 +384,11 @@
       "facet", "vocab", "facetOpen", "facetsShown", "runs", "runsView", "summary",
       "groupIds",
       "verdictLine", "summaryLines", "narrative", "facetFit",
+      "verdictParts", "narrativeParts",
       "stepRows", "stepState", "stepError",
       "deviceGrid", "openDeviceRow", "deviceStepIndex", "layout",
       "openStep", "stepDoc", "stepDocState", "stepDocHtml_", "stepDocRaw",
-      "actionIds", "deviceIds"];
+      "actionIds", "deviceIds", "lineChart", "facetDonuts", "chartsMinimized", "chartFocus"];
 
     function snapshot() {
       var box = { at: Date.now(), data: {} };
@@ -382,7 +507,13 @@
       // and not over the status vocabulary, which reports finished steps as
       // Running whenever their queue row was never reset.
       { operator: "groupby", field: "stepDone", alias: "done" },
-      { operator: "sum", field: "stepTimeSeconds", alias: "secs" },
+      // GROUPED, not summed. A duration bucket is a property of ONE step, and
+      // a sum over a group can only say what the group cost in total -- "these
+      // nine steps took forty minutes" never says whether that was one long
+      // one. Grouping makes every row a set of steps that took the same time,
+      // which is exactly what a bucket needs; the total is still recoverable
+      // as clock x count, and R.stepFacts does that.
+      { operator: "groupby", field: "stepTimeSeconds", alias: "secs" },
       { operator: "countdistinct", field: "*", alias: "n" }
     ];
 
@@ -590,6 +721,42 @@
       if (!s || !s.uuid) return;
       $scope.stepDocRaw[s.uuid] = !$scope.stepDocRaw[s.uuid];
     };
+    /** SHOW EVERY REPORT IN THIS TABLE.
+     *
+     *  Opening a step's report one row at a time is right when you are
+     *  hunting; it is wrong when you are reading the run, because the reports
+     *  ARE the run's output and the alternative is thirty clicks and thirty
+     *  separate scroll positions. This opens all of them at once, which is
+     *  also the shape the PDF export has always had.
+     *
+     *  It is a TOGGLE, and the title says which way it will go: a control
+     *  that only ever opens leaves the reader to shut thirty panels by hand.
+     *  Steps with no uuid are skipped rather than opened onto a spinner that
+     *  can never resolve, exactly as the per-row caret skips them. */
+    $scope.allStepDocsOpen = function (rows) {
+      var list = rows || [];
+      var any = false;
+      for (var i = 0; i < list.length; i++) {
+        if (!list[i].uuid) continue;
+        any = true;
+        if (!$scope.openStep[list[i].uuid]) return false;
+      }
+      return any;
+    };
+    $scope.toggleAllStepDocs = function (rows, $event) {
+      if ($event) $event.stopPropagation();
+      var list = rows || [];
+      var open = !$scope.allStepDocsOpen(list);
+      list.forEach(function (st) {
+        if (!st.uuid) return;
+        $scope.openStep[st.uuid] = open;
+        // Each report is its own small request, fired only for the rows that
+        // have not been read yet -- loadStepDoc is a no-op on a cached one.
+        if (open) loadStepDoc(st);
+      });
+      snapshot();
+    };
+
     $scope.stepDocStatus = function (s) { return $scope.stepDocState[s && s.uuid]; };
     $scope.stepDocMessage = function (s) { return $scope.stepDocError[s && s.uuid]; };
     $scope.retryStepDoc = function (s, $event) {
@@ -896,6 +1063,39 @@
       // it becoming furniture.
       $scope.narrative = R.reportNarrative($scope.runsView, $scope.summary,
                                            { rangeLabel: $scope.rangeLabel() });
+      // The words in both sentences that are FILTER VALUES, split out here
+      // and only READ by the template. Doing this in an expression would
+      // return a fresh array every digest, which is the $rootScope:infdig
+      // this widget has already arrived at twice.
+      var linkIdx = R.linkIndex($scope.vocab, FACET_IDS);
+      $scope.verdictParts = R.linkify($scope.verdictLine && $scope.verdictLine.text, linkIdx);
+      $scope.narrativeParts = R.linkify($scope.narrative, linkIdx);
+
+      // The address bar follows the view. Cheap and idempotent: it compares
+      // the encoded state and does nothing at all when nothing moved, which
+      // is most passes.
+      writeUrlState();
+      // CHARTS -- the same filtered runsView, two more ways to read it. Both
+      // are computed unconditionally, same as verdictDonut/statusDonut above:
+      // recomputing off the Charts tab is cheap next to the fetch, and gating
+      // it on `isLayout('charts')` would mean the chart flashes empty for one
+      // digest every time the tab is switched TO.
+      $scope.lineChart = R.lineSeries($scope.runsView, { hourly: R.isHourlyRange($scope.range) });
+      // A pie slice answers "how many STEPS", not "how many run groups
+      // contain this value at least once" -- the filter chips' own vocab
+      // (`$scope.vocab`) counts the latter on purpose (see facetVocab's
+      // docstring), which is right for a chip but reads as nonsense on a
+      // chart: a run group with one exception among forty clean steps would
+      // put "Exceptions Found" at parity with "OK" on the pie. R.chartFacetVocab
+      // sums actual step counts per axis value instead.
+      var chartVocab = R.chartFacetVocab($scope.runsView);
+      var chartFacets = {};
+      $scope.FACETS.forEach(function (f) {
+        var vocab = chartVocab[f.id] || [];
+        if (!vocab.length) return;
+        chartFacets[f.id] = R.facetDonut(f.id, vocab, { cx: 70, cy: 70, r: 60, inner: 36 });
+      });
+      $scope.facetDonuts = chartFacets;
       // An open run's step list is narrowed by the same chips, so the rows
       // under a run are the rows you asked for rather than the whole run with
       // them buried in it.
@@ -959,19 +1159,35 @@
       return Object.keys($scope.facet[axis] || {}).length;
     };
     $scope.facetClear = function (axis) { $scope.facet[axis] = {}; applyFilter(); };
-    /** Only the first FACET_PEEK chips are drawn until an axis is opened.
-     *  Eighty run-group chips stacked above the list is the wall this widget
-     *  exists to not be -- but an axis with something SELECTED always draws in
-     *  full, because a hidden active chip is a filter the user cannot see or
-     *  undo. */
+    /** Only the first FACET_PEEK chips are drawn until an axis is opened or
+     *  measured. Eighty run-group chips stacked above the list is the wall
+     *  this widget exists to not be -- but an axis with something SELECTED
+     *  always draws in full, because a hidden active chip is a filter the
+     *  user cannot see or undo.
+     *
+     *  Once fitFacetRows has MEASURED the row, its answer is the whole
+     *  answer -- it is not re-capped at FACET_PEEK here. That second cap used
+     *  to fire even when every chip on the line actually fit (a dozen short
+     *  device names is one line, comfortably), so "+N more" appeared for
+     *  values that never wrapped anything. FACET_PEEK is only the GUESS this
+     *  falls back to before a real measurement exists. */
     function facetPeek(axis) {
       var fit = $scope.facetFit[axis];
-      return fit > 0 ? Math.min(fit, $scope.FACET_PEEK) : $scope.FACET_PEEK;
+      return fit > 0 ? fit : $scope.FACET_PEEK;
     }
     $scope.facetShown = function (axis) {
       var all = $scope.vocab[axis] || [];
       if ($scope.facetOpen[axis] || $scope.facetCount(axis)) return all;
-      return all.slice(0, facetPeek(axis));
+      // Unmeasured: render the WHOLE vocabulary rather than pre-slicing to
+      // FACET_PEEK. `.fc-shut .fc-chips` is `flex-wrap: nowrap; overflow:
+      // hidden`, so anything past the tile's actual width is already clipped
+      // from view -- but it still has to be IN THE DOM for fitFacetRows to
+      // measure, or a vocabulary of, say, 12 short chips can never be
+      // discovered to fit on one line: only the first FACET_PEEK of them
+      // would ever be there to measure against. Once measured, slice to the
+      // real answer so the DOM stops carrying values nobody can reach.
+      var fit = $scope.facetFit[axis];
+      return fit > 0 ? all.slice(0, fit) : all;
     };
     $scope.facetMore = function (axis) {
       return Math.max(0, ($scope.vocab[axis] || []).length - facetPeek(axis));
@@ -1115,6 +1331,37 @@
     $scope.filterComplete = function () { selectFacet("status", "Complete"); };
     $scope.filterFailed = function () { selectFacet("status", "Fail"); };
     $scope.filterExceptions = function () { selectFacet("exception", "Exceptions Found"); };
+    $scope.filterRunning = function () { selectFacet("status", "Running"); };
+    // The Queued tile counts every PENDING status (New/Preparing/Input
+    // Needed/Ready/Queued -- see R.STATUS), the same bucket the run bar's
+    // "queued" tooltip already reads. "Queued" is the one exact value in that
+    // bucket the facet vocabulary is likely to carry, so it is the closest
+    // single chip a click can select -- an approximation, not a lie: the tile
+    // and the chip can drift apart on a box using one of the other pending
+    // spellings, same as any other summary tile would with a synonym.
+    $scope.filterQueued = function () { selectFacet("status", "Queued"); };
+
+    /** A tile's number as a share of the steps on screen.
+     *
+     *  Of the STEPS, always -- never of the runs, never of the previous
+     *  tile. Five tiles whose percentages are taken against five different
+     *  denominators are five numbers that cannot be compared to each other,
+     *  which is the only thing a row of tiles is for. */
+    $scope.stepPct = function (n) {
+      return R.pctOf(n, ($scope.summary && $scope.summary.steps) || 0);
+    };
+
+    /** The headline and the narrative are written out of the filter
+     *  vocabulary, so the words in them ARE chips. Clicking one toggles it,
+     *  exactly as clicking the chip would -- and, like the tiles, it opens
+     *  the panel, because a filter the reader cannot see is the unseeable
+     *  state this widget refuses to create. */
+    $scope.partToggle = function (part) {
+      if (!part || !part.axis) return;
+      $scope.facetToggle(part.axis, part.value);
+      $scope.facetsShown = true;
+      snapshot();
+    };
 
     $scope.facetsShown = false;
     $scope.toggleFacets = function () {
@@ -1230,6 +1477,33 @@
      *  swaps its own array when it arrives, so an unchanged run redraws to the
      *  identical DOM (the `track by` on the phase key holds the nodes) and a
      *  changed one updates just the steps that moved. */
+    /** Does this run still have a step ON SCREEN that has not finished?
+     *
+     *  THE BUG THIS FIXES: a run group whose own record has flipped to
+     *  Complete is no longer "running", so the loop below used to skip it --
+     *  and the step rows under it, fetched while it was still going, stayed
+     *  exactly as they were. Two runs finished, both rows said Complete, and
+     *  every step under them still read Running until the whole page was
+     *  reloaded. The run's verdict is the WRONG question: it describes the
+     *  dispatch, while the rows on screen are steps, and the steps are what
+     *  went stale.
+     *
+     *  So the question asked here is about the rows themselves. `done` is the
+     *  step record's own finished flag -- the one honest source for it -- and
+     *  a step carrying it will never change again, so a list where every row
+     *  is done is skipped and costs nothing. That is what keeps this from
+     *  undoing the saving the verdict check was there for: a finished run
+     *  full of finished steps is still never re-read. */
+    function hasUnfinishedSteps(name) {
+      var rows = $scope.stepRows[name];
+      if (!rows || !rows.length) return false;
+      for (var i = 0; i < rows.length; i++) {
+        if (!rows[i].done) return true;
+      }
+      return false;
+    }
+    $scope._hasUnfinishedSteps = hasUnfinishedSteps;
+
     function refreshOpenPhases() {
       // Only runs that are STILL MOVING. A completed run's steps are immutable
       // -- re-reading them every minute is a query per open device that can
@@ -1248,7 +1522,8 @@
       // and every test against it would silently read undefined.
       ($scope.runsView || []).forEach(function (g) {
         if (!$scope.openGroup[g.name]) return;
-        if (g.verdict === "running" || g.running || live[g.name]) {
+        if (g.verdict === "running" || g.running || live[g.name] ||
+            hasUnfinishedSteps(g.name)) {
           loadGroupSteps(g, { force: true });
         }
       });
@@ -1257,7 +1532,9 @@
       ($scope.deviceGrid || []).forEach(function (d) {
         if (!$scope.openDeviceRow[d.name]) return;
         (d.runGroups || []).forEach(function (name) {
-          if (live[name]) loadGroupSteps({ name: name }, { force: true });
+          if (live[name] || hasUnfinishedSteps(name)) {
+            loadGroupSteps({ name: name }, { force: true });
+          }
         });
       });
       Object.keys($scope.openDevice).forEach(function (k) {
@@ -1293,10 +1570,20 @@
       return !!($scope.filter.q || Object.keys($scope.verdictFilter).length ||
                 Object.keys($scope.tagFilter).length || $scope.anyFacet());
     };
+    /** Clear everything -- and SHUT the panel.
+     *
+     *  The panel is the widest thing on the page and it only ever opened
+     *  because something needed narrowing. Once nothing is selected it is a
+     *  screenful of chips pushing the list below the fold, so clearing the
+     *  filters and leaving it standing there finishes the gesture halfway.
+     *  Re-opening it is one click, and the badge on that button still says
+     *  zero, so nothing is hidden by closing it. */
     $scope.clearFilters = function () {
       $scope.filter.q = ""; $scope.verdictFilter = {}; $scope.tagFilter = {};
       $scope.facet = blankFacets();
+      $scope.facetsShown = false;
       applyFilter();
+      snapshot();
     };
     $scope.toggleExpand = function (name) { $scope.expanded[name] = !$scope.expanded[name]; };
     $scope.expandAll = function () {
@@ -1816,8 +2103,9 @@
       h.push('<div class="top">');
       if ($scope.verdictLine) {
         h.push('<div class="headline lvl-' + esc($scope.verdictLine.level) + '">' +
+               '<div class="hero">' + esc(s.runs || 0) + " run group" +
+               ((s.runs === 1) ? "" : "s") + "</div>" +
                "<b>" + esc($scope.verdictLine.text) + "</b>");
-        if ($scope.verdictLine.detail) h.push("<div>" + esc($scope.verdictLine.detail) + "</div>");
         if ($scope.narrative) h.push('<p class="narr">' + esc($scope.narrative) + "</p>");
         h.push('<ul class="facts">');
         ($scope.summaryLines || []).forEach(function (l) {
@@ -1826,11 +2114,17 @@
         h.push("</ul></div>");
       }
       h.push('<div class="kpis">');
-      [["Steps complete", (s.percent || 0) + "%"],
+      // The SAME five tiles the screen draws, in the same order and with the
+      // same shares. A printed report that counts differently from the page
+      // it was printed from is a report someone will quote against it.
+      [["Steps queued", s.queued || 0],
+       ["Steps running", s.runningNow || 0],
+       ["Steps complete", s.complete || 0],
        ["Steps failed", s.failed || 0],
-       ["Exceptions", s.exceptions || 0]].forEach(function (p) {
-        h.push('<div class="kpi"><div class="n">' + esc(p[1]) + '</div><div class="l">' +
-               esc(p[0]) + "</div></div>");
+       ["Steps with exceptions", s.exceptions || 0]].forEach(function (p) {
+        h.push('<div class="kpi"><div class="n">' + esc(p[1]) +
+               '</div><div class="p">(' + esc(R.pctOf(p[1], s.steps || 0)) +
+               '%)</div><div class="l">' + esc(p[0]) + "</div></div>");
       });
       h.push("</div></div>");
 
@@ -1931,6 +2225,9 @@
       ".kpi{min-width:92px;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;",
       "background:#f9fafb;text-align:center}",
       ".kpi .n{font-size:20px;font-weight:700;line-height:1}",
+      ".kpi .p{font-size:9px;color:#6b7280;margin-top:2px;line-height:1}",
+      ".headline .hero{font-size:10px;text-transform:uppercase;letter-spacing:.06em;",
+      "color:#6b7280;margin-bottom:4px}",
       ".kpi .l{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280;margin-top:3px}",
       ".row{margin-bottom:12px;page-break-inside:avoid}",
       ".rowhead{background:#f3f4f6;border-left:3px solid #9ca3af;padding:5px 9px;",
@@ -1956,6 +2253,196 @@
       "@media print{body{padding:0}.row{page-break-inside:avoid}}"
     ].join("");
 
+    // ---- the reading position is addressable ------------------------------
+    /** Mirror the filters, the search box, the time scale and the layout into
+     *  ONE query parameter, and read them back on mount.
+     *
+     *  This is about handover, not convenience. "The firmware pushes that
+     *  failed on FG1 in the last fortnight" is six clicks deep and, until
+     *  now, impossible to send to anyone: the recipient opened the dashboard
+     *  on its default window with a description of where to click. A view
+     *  that cannot be cited gets screenshotted instead, and a screenshot
+     *  outlives the data in it.
+     *
+     *  replaceState, never pushState: this widget is a tenant on a page it
+     *  does not own, and filling the host's back button with thirty entries
+     *  because someone clicked thirty chips would break navigation for every
+     *  other tile on the board. For the same reason the whole thing lives
+     *  under one namespaced key instead of scattering `device=`/`status=`
+     *  across a query string two tiles might both write to.
+     *
+     *  Everything here is wrapped: a sandboxed frame throws on
+     *  history.replaceState, and a report that will not render because it
+     *  could not update its own URL would be a spectacular own goal. */
+    var URL_KEY = "rr";
+    var lastUrlState = null;
+    /** ONE tile owns the query string.
+     *
+     *  Two copies of this widget on one board -- which is a supported thing
+     *  to do, and the reason the session snapshot is keyed by title -- would
+     *  otherwise both write `?rr=`, each overwriting the other on every
+     *  filter click, and on the next reload BOTH would adopt whichever
+     *  selection happened to land last. A filter nobody chose, applied to a
+     *  tile that never showed it, is the unseeable state again.
+     *
+     *  So the first instance to mount claims the key and is the only one that
+     *  reads or writes it; the rest keep their filters to themselves. It is
+     *  released on teardown, so the tile that replaces it after a dashboard
+     *  remount claims it straight back. */
+    var URL_OWNER = "__ztpRunReportUrlOwner";
+    /** What this widget last wrote into the bar, and under which settings.
+     *
+     *  Needed to tell a HANDOVER from an ECHO. Once the filters are mirrored
+     *  into the URL, every remount reads back the state it just wrote -- and
+     *  if that counts as "someone sent me a link", the tile takes the cold
+     *  path and paints a loader over a page it already had, which is exactly
+     *  the flash the session snapshot exists to prevent. An echo is applied
+     *  quietly; only a URL this widget did not write is a handover.
+     *
+     *  The settings key rides along for the same reason the snapshot carries
+     *  one: an echo written under the OLD configuration is stale, and letting
+     *  it back in would put the old range straight back after someone changed
+     *  it in the modal -- a setting that does not appear to take. */
+    var URL_WRITTEN = "__ztpRunReportUrlWritten";
+    var urlOwned = false;
+    function claimUrl() {
+      if (!$window[URL_OWNER]) $window[URL_OWNER] = SESSION_KEY;
+      urlOwned = $window[URL_OWNER] === SESSION_KEY;
+      return urlOwned;
+    }
+    function releaseUrl() {
+      if ($window[URL_OWNER] === SESSION_KEY) $window[URL_OWNER] = null;
+    }
+
+    function currentUrlState() {
+      var f = {};
+      FACET_IDS.forEach(function (id) {
+        var vals = R.chosen($scope.facet[id]);
+        if (vals.length) f[id] = vals;
+      });
+      return { range: $scope.range, layout: $scope.layout,
+               q: $scope.filter.q, facet: f };
+    }
+
+    /** The query string, read through the HOST'S ROUTER rather than off
+     *  `location` directly.
+     *
+     *  This is not a stylistic preference, it is the whole reason the feature
+     *  is safe to ship. A raw history.replaceState DOES update the bar --
+     *  and then the AngularJS application this widget is a tenant of notices
+     *  that the URL no longer matches the one it believes it is on, and
+     *  pushes an entry of its own to reconcile. Measured in the harness:
+     *  three chip clicks, three extra history entries, and a back button that
+     *  no longer leaves the dashboard. Going through $location lets the host
+     *  make the change itself, and $location.replace() is how you tell it not
+     *  to push.
+     *
+     *  The raw fallbacks below are for a host that provides no usable
+     *  $location at all. A report that will not render because it could not
+     *  update its own URL would be a spectacular own goal. */
+    function readParam(key) {
+      try {
+        var q = $location && $location.search && $location.search();
+        if (q && typeof q === "object") return q[key];
+      } catch (e) { /* fall through to the raw read */ }
+      var loc = $window.location || {};
+      var m = new RegExp("[?&]" + key + "=([^&]*)").exec(String(loc.search || ""));
+      return m ? decodeURIComponent(m[1]) : undefined;
+    }
+
+    function writeParam(key, value) {
+      try {
+        if ($location && $location.search) {
+          // null REMOVES the key -- an empty string would leave `?rr=`
+          // sitting in the bar of a page with nothing selected.
+          $location.search(key, value || null);
+          // The whole point: the host replaces rather than pushes.
+          if ($location.replace) $location.replace();
+          return true;
+        }
+      } catch (e) { /* fall through */ }
+      return false;
+    }
+
+    /** Apply a shared link. Returns true if anything was actually requested,
+     *  which the caller needs because a state carrying a RANGE has to be in
+     *  place before the first fetch -- the date filter is applied server-side,
+     *  so arriving on ?rr=r:30d and then fetching 7 days would show the
+     *  wrong window under the right chips. */
+    function applyUrlState() {
+      if (!urlOwned) return false;
+      var raw = readParam(URL_KEY);
+      if (!raw) return false;
+      var enc = String(raw);
+      var mine = $window[URL_WRITTEN];
+      if (mine && mine.enc === enc) {
+        // Our own echo. Under the SAME settings it is simply what the page
+        // was already showing, so it is applied and reported as "no link";
+        // under different ones it is stale and dropped entirely.
+        if (mine.key !== SESSION_KEY) return false;
+        lastUrlState = enc;
+        applyDecoded(R.decodeState(enc));
+        return false;
+      }
+      var st = R.decodeState(enc);
+      return applyDecoded(st);
+    }
+
+    function applyDecoded(st) {
+      var touched = false;
+      if (st.range && R.rangeById(st.range)) { $scope.range = st.range; touched = true; }
+      if (st.layout && LAYOUT_IDS.indexOf(st.layout) >= 0) {
+        $scope.layout = st.layout; touched = true;
+      }
+      if (st.q) { $scope.filter.q = st.q; touched = true; }
+      Object.keys(st.facet || {}).forEach(function (axis) {
+        // An axis this build does not have is ignored rather than stored: a
+        // link shared from a newer version must not park a selection no chip
+        // can ever show, which would be the unseeable filter again.
+        if (FACET_IDS.indexOf(axis) < 0) return;
+        var m = {};
+        st.facet[axis].forEach(function (v) { m[v] = true; });
+        $scope.facet[axis] = m;
+        touched = true;
+      });
+      // A link that arrives carrying chips opens the panel, for the same
+      // reason a tile click does: the reader has to be able to SEE what is
+      // narrowing the list they were sent.
+      if (touched && $scope.anyFacet()) $scope.facetsShown = true;
+      return touched;
+    }
+    $scope._applyUrlState = applyUrlState;
+
+    function writeUrlState() {
+      if (!urlOwned) return;
+      var enc = R.encodeState(currentUrlState());
+      if (enc === lastUrlState) return;      // nothing moved; leave the bar alone
+      lastUrlState = enc;
+      $window[URL_WRITTEN] = { key: SESSION_KEY, enc: enc };
+      if (writeParam(URL_KEY, enc)) return;
+      // No usable $location. Fall back to the raw history API, which still
+      // beats not being shareable at all.
+      try {
+        var h = $window.history;
+        if (!h || !h.replaceState) return;
+        var loc = $window.location || {};
+        var qs = enc ? "?" + URL_KEY + "=" + encodeURIComponent(enc) : "";
+        h.replaceState(h.state, "", (loc.pathname || "") + qs + (loc.hash || ""));
+      } catch (e) { /* sandboxed frame; the widget still works */ }
+    }
+    $scope._writeUrlState = writeUrlState;
+
+    /** The link to hand someone else -- the address bar as it stands. Offered
+     *  as an explicit copy rather than left as "select the URL yourself",
+     *  because the URL of a dashboard tile is not where anyone looks. */
+    $scope.shareUrl = function () {
+      writeUrlState();
+      try {
+        if ($location && $location.absUrl) return $location.absUrl();
+      } catch (e) { /* fall through */ }
+      return (($window.location || {}).href) || "";
+    };
+
     // ---- init ------------------------------------------------------------
     var timer = null;
     var secs = Number($scope.config.refreshSecs) || 0;
@@ -1973,15 +2460,23 @@
     // fires on a tile teardown.
     $scope.$on("$destroy", function () {
       if (timer) $window.clearInterval(timer);
+      releaseUrl();
       if ($scope.generatedAt) snapshot();
     });
 
     // A remount paints the previous page immediately and re-reads behind it;
     // a genuine first load shows the loader, because there is nothing to show.
-    if (restore()) {
-      $scope.load({ background: true });
-    } else {
-      $scope.load();
-    }
+    // A shared link WINS over the parked session: someone who was handed a
+    // URL is asking for that reading, not for whatever this browser happened
+    // to be looking at ten minutes ago. It is applied before either load, so
+    // the range it names is the range that gets fetched.
+    claimUrl();
+    var fromLink = applyUrlState();
+    var restored = restore();
+    // restore() rewrites the filter state wholesale, so a link that arrived
+    // with this mount is re-applied on top of it.
+    if (restored && fromLink) applyUrlState();
+    if (restored && !fromLink) $scope.load({ background: true });
+    else $scope.load();
   }
 })();

@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1023DevCtrl";
+const CTRL_NAME = "ztpRunReport1033DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -461,7 +461,7 @@ describe("ztpRunReport view controller", () => {
       // The same two halves of the summary band, and no number from the
       // retired device roll-up.
       expect(html).toContain("Steps complete");
-      expect(html).toContain("Automation actions");
+      expect(html).toContain("Automation Actions");
       expect(html).not.toContain("Devices complete");
       // The print window is a fresh document with no access to this page's
       // scripts, and FortiSOAR's CSP blocks CDN loads.
@@ -549,10 +549,10 @@ describe("layouts", () => {
     expect($scope.layout).toBe("groups");
   });
 
-  test("only the two surviving views are offered", () => {
+  test("Charts sits first, ahead of the two table pivots", () => {
     const { $scope } = boot({});
-    expect($scope.LAYOUTS.map((l) => l.id)).toEqual(["groups", "grid"]);
-    expect($scope.LAYOUTS.map((l) => l.label)).toEqual(["Run Groups", "Devices"]);
+    expect($scope.LAYOUTS.map((l) => l.id)).toEqual(["charts", "groups", "grid"]);
+    expect($scope.LAYOUTS.map((l) => l.label)).toEqual(["Charts", "Run Groups", "Devices"]);
   });
 
   test("setLayout refuses a layout that no longer exists", () => {
@@ -585,6 +585,57 @@ describe("layouts", () => {
     $scope.setLayout("console");
     expect($scope.selected.name).toBe("FG2");
     expect($scope.selected.failures[0].name).toBe("Get Port Details");
+  });
+});
+
+describe("Charts layout", () => {
+  test("switching to it computes a line series and a donut per non-empty facet", () => {
+    const { $scope } = boot({});
+    $scope.setLayout("charts");
+    expect($scope.isLayout("charts")).toBe(true);
+    expect($scope.lineChart).toBeTruthy();
+    expect(Array.isArray($scope.lineChart.series)).toBe(true);
+    expect($scope.facetDonuts.status).toBeTruthy();
+    // No axis with an empty vocabulary gets a card -- same gate the filter
+    // panel's own chip row uses (`vocab[f.id].length`).
+    Object.keys($scope.facetDonuts).forEach((id) => {
+      expect(($scope.vocab[id] || []).length).toBeGreaterThan(0);
+    });
+  });
+
+  test("a chart minimizes, persists to the URL, and reads back on reload", () => {
+    const { $scope, $httpBackend } = boot({});
+    expect($scope.isChartMinimized("line")).toBe(false);
+    $scope.toggleChartMin("line");
+    expect($scope.isChartMinimized("line")).toBe(true);
+    expect(window.location.search).toContain("rrChartsMin=line");
+    // A REMOUNT (the dashboard's own auto-refresh destroys and reconstructs
+    // the controller -- see the SESSION note in view.controller.js) reads the
+    // same URL and comes back minimized -- the whole point of putting this in
+    // the URL rather than only in scope, which the remount would not inherit.
+    const again = remount({});
+    expect(again.isChartMinimized("line")).toBe(true);
+    $httpBackend.flush();
+    // Toggling back off removes the id rather than leaving an empty flag
+    // behind, so the query string does not grow monotonically.
+    $scope.toggleChartMin("line");
+    expect(window.location.search).not.toContain("rrChartsMin");
+  });
+
+  test("a pie slice filters through the exact same call a facet chip makes", () => {
+    // Read out of the template, not asserted only at the controller level:
+    // the mistake this guards is the markup wiring a slice to something OTHER
+    // than facetToggle (a local-only "select" that never reaches the shared
+    // filter state), which a controller-only test cannot see.
+    const html = require("fs").readFileSync(
+      require("path").resolve(__dirname, "../widget/view.html"), "utf8");
+    const sliceEl = html.match(/<path[^>]*rr-pie-slice[^>]*>/) ||
+                    html.match(/<path[\s\S]*?class="rr-pie-slice"[\s\S]*?>/);
+    expect(sliceEl).toBeTruthy();
+    expect(sliceEl[0]).toContain('data-ng-click="facetToggle(f.id, a.label)"');
+    const { $scope } = boot({});
+    $scope.facetToggle("status", "Complete");
+    expect($scope.facetOn("status", "Complete")).toBe(true);
   });
 });
 
@@ -1582,12 +1633,17 @@ describe("the ZTPF run/step board", () => {
     }
     const { $scope } = boot({}, { facts });
     expect($scope.vocab.action).toHaveLength(20);
-    expect($scope.facetShown("action")).toHaveLength($scope.FACET_PEEK);
+    // Unmeasured (no real fit pass has run, as in this headless test), the
+    // whole vocabulary is IN THE DOM for measuring -- .fc-chips clips it
+    // visually to one line via CSS, which a jest assertion cannot see, so the
+    // "collapsed" state here is read through facetMore/facetCollapsible, not
+    // through facetShown's length.
+    expect($scope.facetShown("action")).toHaveLength(20);
     expect($scope.facetMore("action")).toBe(20 - $scope.FACET_PEEK);
     $scope.facetExpand("action");
     expect($scope.facetShown("action")).toHaveLength(20);
     $scope.facetExpand("action");
-    expect($scope.facetShown("action")).toHaveLength($scope.FACET_PEEK);
+    expect($scope.facetShown("action")).toHaveLength(20);
     // A hidden ACTIVE chip is a filter the user can neither see nor undo.
     $scope.facetToggle("action", "Action 19");
     expect($scope.facetShown("action")).toHaveLength(20);
@@ -1738,6 +1794,44 @@ describe("the summary tiles are filter controls", () => {
     $scope.filterFailed();
     expect($scope.facetOn("status", "Complete")).toBe(false);
     expect($scope.facetOn("status", "Fail")).toBe(true);
+  });
+
+  test("Steps queued and Steps running select their own status chips", () => {
+    const { $scope } = boot({});
+    $scope.filterRunning();
+    expect($scope.facetOn("status", "Running")).toBe(true);
+    $scope.filterQueued();
+    expect($scope.facetOn("status", "Queued")).toBe(true);
+    expect($scope.facetOn("status", "Running")).toBe(false);
+  });
+});
+
+describe("the KPI tiles: five, in the order a step lives through, each with its own share", () => {
+  test("queued, running, complete, failed, exceptions -- in that order", () => {
+    const html = require("fs").readFileSync(
+      require("path").resolve(__dirname, "../widget/view.html"), "utf8");
+    const order = ["kpi-steps-queued", "kpi-steps-running", "kpi-progress",
+                   "kpi-steps-failed", "kpi-exceptions"]
+      .map((id) => html.indexOf('data-testid="' + id + '"'));
+    order.forEach((idx) => expect(idx).toBeGreaterThan(-1));
+    for (let i = 1; i < order.length; i++) expect(order[i]).toBeGreaterThan(order[i - 1]);
+  });
+
+  test("every tile shows a count and its share of the steps on screen", () => {
+    const html = require("fs").readFileSync(
+      require("path").resolve(__dirname, "../widget/view.html"), "utf8");
+    ["kpi-steps-queued", "kpi-steps-running", "kpi-progress",
+     "kpi-steps-failed", "kpi-exceptions"].forEach((id) => {
+      const tile = html.match(new RegExp('data-testid="' + id + '"[\\s\\S]*?</div></div>'))[0];
+      expect(tile).toMatch(/stepPct\(/);
+    });
+  });
+
+  test("stepPct reads every tile against the SAME denominator -- total steps on screen", () => {
+    const { $scope } = boot({});
+    $scope.summary = { steps: 200, failed: 50 };
+    expect($scope.stepPct($scope.summary.failed)).toBe(25);
+    expect($scope.stepPct(0)).toBe(0);
   });
 });
 
@@ -1935,9 +2029,13 @@ describe("automation action TYPE is its own filter axis", () => {
 describe("the summary band is two halves that do different things", () => {
   test("the narrative carries the totals nobody clicks", () => {
     const { $scope } = boot({});
+    // The run total is the HERO number at the left of the band -- it used to
+    // be a line in the prose panel too, and a figure printed twice in one
+    // box teaches that neither copy is the one to read.
+    expect($scope.summary.runs).toBe(1);
     const by = {};
     $scope.summaryLines.forEach((l) => { by[l.key] = l.value; });
-    expect(by.runs).toBe(1);
+    expect(by.runs).toBeUndefined();
     expect(by.devices).toBe(2);
     expect(by.steps).toBe(2);
     expect(by.actions).toBe(2);
@@ -2452,10 +2550,10 @@ describe("the export menu adopts the host's own surface colour", () => {
   });
 
   describe("the filter axes are ordered the way an operator narrows", () => {
-    test("tag, run group, status, exception, action type, action, device", () => {
+    test("tag, run group, status, exception, step time, action type, action, device", () => {
       const { $scope } = boot({});
       expect($scope.FACETS.map((f) => f.id)).toEqual(
-        ["tag", "group", "status", "exception", "trigger", "action", "device"]);
+        ["tag", "group", "status", "exception", "duration", "trigger", "action", "device"]);
     });
 
     test("the coarse cut sits above the fine one it contains", () => {
@@ -2518,12 +2616,29 @@ describe("the export menu adopts the host's own surface colour", () => {
       const { $scope } = boot({});
       $scope.vocab.device = Array.from({ length: 20 },
         (_, i) => ({ name: "FG" + i, count: 1 }));
-      expect($scope.facetShown("device")).toHaveLength($scope.FACET_PEEK);
+      // Unmeasured: every chip is in the DOM so a real fit pass has something
+      // to measure against (see facetShown) -- the CSS clip, not this slice,
+      // is what keeps a shut row to one line before a measurement lands.
+      expect($scope.facetShown("device")).toHaveLength(20);
       $scope.facetFit.device = 3;
       expect($scope.facetShown("device")).toHaveLength(3);
       // The count on the button has to agree with what was actually drawn, or
       // "+17 more" sits beside three chips and twenty values.
       expect($scope.facetMore("device")).toBe(17);
+    });
+
+    test("+N more is gone once measurement finds the whole row fits, even past FACET_PEEK", () => {
+      // The bug this fixes: facetPeek used to re-cap a MEASURED fit at
+      // FACET_PEEK (8), so a dozen short device names that genuinely fit on
+      // one line still showed "+4 more" for the tail past the eighth --
+      // "more" that never actually wrapped anything.
+      const { $scope } = boot({});
+      $scope.vocab.device = Array.from({ length: 12 },
+        (_, i) => ({ name: "FG" + i, count: 1 }));
+      $scope.facetFit.device = 12;   // what a real fit pass would record
+      expect($scope.facetShown("device")).toHaveLength(12);
+      expect($scope.facetMore("device")).toBe(0);
+      expect($scope.facetCollapsible("device")).toBe(false);
     });
 
     test("the measurement never overrides an OPEN or an ACTIVE axis", () => {

@@ -328,9 +328,11 @@ test.describe('ztpRunReport', () => {
     // ONE summary band now, above the view switch and belonging to neither
     // view -- both layouts are folds of the same filtered cube.
     await expect(page.getByTestId('rr-kpis-runs')).toBeVisible();
-    // The totals live in the NARRATIVE panel now; the tile grid is only the
-    // three numbers that select a filter.
-    await expect(page.getByTestId('rr-fact-runs').locator('.f-n')).toHaveText('2');
+    // The run total is the HERO number at the left of the band -- it used to
+    // be a line in the prose panel as well, and a figure printed twice in one
+    // box teaches that neither copy is the one to read.
+    await expect(page.getByTestId('rr-headline-n')).toHaveText('2');
+    await expect(page.getByTestId('rr-fact-runs')).toHaveCount(0);
   });
 
   // -------------------------------------------------------------------------
@@ -347,10 +349,14 @@ test.describe('ztpRunReport', () => {
     await expect(page.getByTestId('rr-layout-answer')).toHaveCount(0);
     await expect(page.getByTestId('rr-layout-console')).toHaveCount(0);
 
+    // Charts sits first: a third reading of the same filtered cube (over
+    // time, and by facet), not a fourth thing bolted onto the end of the
+    // list. The tabs are icon-only, so the label lives in `title`.
     const buttons = page.locator('[data-testid="rr-layout-switch"] button');
-    await expect(buttons).toHaveCount(2);
-    await expect(buttons.nth(0)).toHaveText('Run Groups');
-    await expect(buttons.nth(1)).toHaveText('Devices');
+    await expect(buttons).toHaveCount(3);
+    await expect(buttons.nth(0)).toHaveAttribute('title', 'Charts');
+    await expect(buttons.nth(1)).toHaveAttribute('title', 'Run Groups');
+    await expect(buttons.nth(2)).toHaveAttribute('title', 'Devices');
 
     await page.getByTestId('rr-layout-grid').click();
     await expect(page.getByTestId('rr-layout-body-grid')).toBeVisible();
@@ -476,15 +482,18 @@ test.describe('ztpRunReport', () => {
 
   test('the summary is prose on the left and buttons on the right', async ({ page }) => {
     await mount(page, { range: 'all' });
-    // The narrative carries the totals; it must NOT restate the three numbers
-    // that are buttons, or neither panel reads as reliably clickable.
+    // The narrative carries the totals; it must NOT restate the five numbers
+    // that are buttons, or neither panel reads as reliably clickable. Run
+    // groups is not among the facts either -- it is the HERO number at the
+    // left of the band, and a figure printed twice teaches that neither copy
+    // is the one to read.
     const facts = page.getByTestId('rr-summary-facts');
     await expect(facts).toBeVisible();
     const labels = await facts.locator('.f-l').allInnerTexts();
-    expect(labels).toContain('Run groups');
+    expect(labels).not.toContain('Run groups');
     expect(labels).toContain('Devices');
     expect(labels).toContain('Steps');
-    expect(labels).toContain('Automation actions');
+    expect(labels).toContain('Automation Actions');
     expect(labels.join(' ')).not.toMatch(/failed|Exception/i);
     // ZEROES ARE OMITTED. Nothing in the panel may read as a bare 0.
     for (const n of await facts.locator('.f-n').allInnerTexts()) {
@@ -506,7 +515,7 @@ test.describe('ztpRunReport', () => {
   test('ONE expand/collapse control, below the filters and above the rows', async ({ page }) => {
     await mount(page, {});
     const btn = page.getByTestId('rr-expand-all');
-    await expect(btn).toHaveText(/Expand\/Collapse All/);
+    await expect(btn).toHaveText(/Expand\/Collapse/);
     // The retired per-view buttons are gone, not merely hidden.
     await expect(page.getByTestId('rr-expand-all-runs')).toHaveCount(0);
     await expect(page.getByTestId('rr-expand-all-devices')).toHaveCount(0);

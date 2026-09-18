@@ -1424,6 +1424,153 @@
   }
   R.completionTrend = completionTrend;
 
+  /** Step counts over time, one series per status, for the Charts layout's
+   *  line chart.
+   *
+   *  Bucketed at the RUN GROUP, not the individual step: a step's own start/
+   *  stop timestamps only exist once its run has been drilled into (they are
+   *  a lazy per-run fetch -- see groupStepRows), so a chart built from them
+   *  would silently omit every run the operator has not clicked open yet.
+   *  Every run row already carries its own `createDate` and its own step
+   *  tally (`steps.complete/failed/running/pending/exceptions`) with neither
+   *  fetch, so the chart attributes a run's steps to the hour or day the run
+   *  itself started -- coarser than a true per-step timestamp, but honest
+   *  about what is actually on screen without them.
+   *
+   *  `hourly` selects the bucket width: true for the hour-scoped ranges
+   *  (24h/48h/72h), false for day-scoped ones and All time -- see
+   *  R.isHourlyRange, which the caller uses to decide it from `range`. */
+  var LINE_SERIES_DEFS = [
+    { key: "complete",   label: "Complete",   color: verdictColor("healthy") },
+    { key: "running",    label: "Running",    color: verdictColor("running") },
+    { key: "pending",    label: "Queued",     color: verdictColor("pending") },
+    { key: "failed",     label: "Failed",     color: verdictColor("failed") },
+    { key: "exceptions", label: "Exceptions", color: "#f0a63a" }
+  ];
+  R.LINE_SERIES_DEFS = LINE_SERIES_DEFS;
+
+  /** 24h/48h/72h read as one hour of granularity; everything else (a day
+   *  count in the dozens, or the whole box) reads by day -- an hourly bucket
+   *  over 90 days is 2160 empty points. */
+  function isHourlyRange(rangeId) {
+    var r = rangeById(rangeId);
+    return !!(r && r.days > 0 && r.days <= 3);
+  }
+  R.isHourlyRange = isHourlyRange;
+
+  /** A "nice" y-axis ceiling and a 0/half/max tick set for it -- three ticks
+   *  read at a glance, and rounding the ceiling up to the next 1/2/5/10-ish
+   *  step keeps the top gridline from landing on an ugly number like 17. */
+  function niceCeil(v) {
+    if (v <= 5) return Math.max(1, Math.ceil(v));
+    var mag = Math.pow(10, Math.floor(Math.log(v) / Math.LN10));
+    var n = v / mag;
+    var step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+    return step * mag;
+  }
+
+  /** Bucket-key formatter for the x-axis: "3p" for an hourly bucket, "9/18"
+   *  for a daily one -- short enough that six of them fit under a 640-wide
+   *  chart without overlapping. */
+  function bucketLabel(t, hourly) {
+    var d = new Date(t * 1000);
+    if (hourly) {
+      var h24 = d.getHours(), h12 = h24 % 12 || 12;
+      return h12 + (h24 < 12 ? "a" : "p");
+    }
+    return (d.getMonth() + 1) + "/" + d.getDate();
+  }
+
+  function lineSeries(groupRows, opts) {
+    opts = opts || {};
+    var w = opts.width || 640, h = opts.height || 160;
+    // Axis space: left for the y-axis's own numbers, bottom for the x-axis's
+    // date/hour labels. Top/right stay tight -- nothing is drawn out there.
+    var padL = 30, padR = 8, padT = 8, padB = 18;
+    var hourly = !!opts.hourly;
+    var bucketSecs = hourly ? 3600 : 86400;
+    var buckets = {};
+    (groupRows || []).forEach(function (g) {
+      var t = Number(g.createDate) || 0;
+      if (!t) return;
+      var key = Math.floor(t / bucketSecs) * bucketSecs;
+      var b = buckets[key];
+      if (!b) {
+        b = { t: key };
+        LINE_SERIES_DEFS.forEach(function (d) { b[d.key] = 0; });
+        buckets[key] = b;
+      }
+      var s = g.steps || {};
+      LINE_SERIES_DEFS.forEach(function (d) { b[d.key] += s[d.key] || 0; });
+    });
+    var keys = Object.keys(buckets).map(Number).sort(function (a, b) { return a - b; });
+    if (!keys.length) {
+      return { width: w, height: h, hourly: hourly, buckets: [], series: [], maxValue: 0,
+               xTicks: [], yTicks: [] };
+    }
+    var rows = keys.map(function (k) { return buckets[k]; });
+    var rawMax = 1;
+    rows.forEach(function (b) {
+      LINE_SERIES_DEFS.forEach(function (d) { rawMax = Math.max(rawMax, b[d.key]); });
+    });
+    var maxValue = niceCeil(rawMax);
+    var n = rows.length;
+    function xAt(i) { return n === 1 ? (padL + w - padR) / 2 : padL + (i * (w - padL - padR)) / (n - 1); }
+    function yAt(v) { return h - padB - (Math.max(0, v) / maxValue) * (h - padT - padB); }
+    var series = LINE_SERIES_DEFS.map(function (d) {
+      var pts = rows.map(function (b, i) {
+        return { x: Math.round(xAt(i) * 10) / 10, y: Math.round(yAt(b[d.key]) * 10) / 10,
+                 value: b[d.key], t: b.t };
+      });
+      return {
+        key: d.key, label: d.label, color: d.color, points: pts,
+        line: pts.map(function (p) { return p.x + "," + p.y; }).join(" "),
+        total: rows.reduce(function (a, b) { return a + b[d.key]; }, 0)
+      };
+    });
+    var bucketPts = rows.map(function (b, i) { return { t: b.t, x: Math.round(xAt(i) * 10) / 10 }; });
+    // At most 8 x-axis labels -- past that they overlap under a 640-wide
+    // chart, so a wide window (90 days) thins itself to every Nth bucket
+    // while always keeping the first and last.
+    var xStep = Math.max(1, Math.ceil(n / 8));
+    var xTicks = bucketPts.filter(function (_, i) { return i % xStep === 0 || i === n - 1; })
+      .map(function (p) { return { x: p.x, label: bucketLabel(p.t, hourly) }; });
+    var yTicks = [0, 0.5, 1].map(function (f) {
+      return { y: Math.round(yAt(maxValue * f) * 10) / 10, label: String(Math.round(maxValue * f)) };
+    });
+    return {
+      width: w, height: h, hourly: hourly, maxValue: maxValue,
+      padL: padL, padR: padR, padT: padT, padB: padB,
+      buckets: bucketPts, xTicks: xTicks, yTicks: yTicks,
+      series: series
+    };
+  }
+  R.lineSeries = lineSeries;
+
+  // A small, stable palette for facets that carry no picklist colour of their
+  // own (run group, device, action, trigger, tag) -- statuses keep using
+  // R.STATUS's actual colours instead of this. Cycled by index, not hashed by
+  // name: a hash can collide two adjacent slices onto the same colour, and a
+  // pie chart where neighbours are indistinguishable is the one chart that
+  // cannot afford that.
+  var FACET_PALETTE = ["#2aa8c9", "#f0a63a", "#35c98a", "#f2555a", "#8b7cf6",
+    "#38bdf8", "#e9578c", "#b1ae06", "#5b6673", "#0e12f6"];
+  R.FACET_PALETTE = FACET_PALETTE;
+
+  /** A facet's vocabulary (already counted in runs by R.facetVocab) as a
+   *  donut. Status keeps its own picklist colour; everything else cycles the
+   *  neutral palette above. */
+  function facetDonut(axis, vocabRows, opts) {
+    var slices = (vocabRows || []).map(function (v, i) {
+      return {
+        label: v.name, value: v.count,
+        color: axis === "status" ? statusColor(v.name) : FACET_PALETTE[i % FACET_PALETTE.length]
+      };
+    });
+    return donut(slices, opts);
+  }
+  R.facetDonut = facetDonut;
+
   // ---- filtering ---------------------------------------------------------
   /** Free-text + verdict filter over device rows. The search matches anything
    *  a reader can see on the row, including the text of its failures, so
@@ -1553,6 +1700,52 @@
    *  the manager's entire sourceData dump along with it, which is how the
    *  unprojected step collection reached 14 MB and froze the tab. The same
    *  fleet as facts is a few hundred small rows. */
+  /** HOW LONG A STEP TOOK, as an axis.
+   *
+   *  Duration is the one interesting property of a step that is a NUMBER, and
+   *  a number cannot be a chip: there is no vocabulary of 431-second steps to
+   *  offer. So it is bucketed, and the buckets are the ones an operator
+   *  already thinks in -- "under a minute" is the routine CLI read, "ten
+   *  minutes and up" is a firmware push. Fixed edges rather than quantiles:
+   *  a quantile bucket renames itself every time the window changes, so the
+   *  same chip would select a different thing on Monday than on Friday.
+   *
+   *  The ORDER is the bucket order, never the count order every other axis
+   *  uses. A scale drawn out of sequence is not a scale. */
+  var DURATIONS = [
+    { name: "< 1 min",  min: 0,   max: 60 },
+    { name: "1-3 min",  min: 60,  max: 180 },
+    { name: "3-5 min",  min: 180, max: 300 },
+    { name: "5-10 min", min: 300, max: 600 },
+    { name: "10+ min",  min: 600, max: Infinity }
+  ];
+  R.DURATIONS = DURATIONS;
+  var DURATION_ORDER = {};
+  DURATIONS.forEach(function (b, i) { DURATION_ORDER[b.name] = i; });
+
+  /** The bucket a step's clock falls in. A step with no recorded time is not
+   *  "under a minute" -- it is unmeasured, and saying otherwise would file
+   *  every queued step into the fastest bucket and make that chip a lie. */
+  function durationBucket(secs) {
+    var n = Number(secs);
+    if (!isFinite(n) || n <= 0) return NO_VALUE;
+    for (var i = 0; i < DURATIONS.length; i++) {
+      if (n < DURATIONS[i].max) return DURATIONS[i].name;
+    }
+    return DURATIONS[DURATIONS.length - 1].name;
+  }
+  R.durationBucket = durationBucket;
+
+  /** Normalise the step aggregate into FACTS: one row per distinct
+   *  (run, device, action, status, exception, duration) with a step count and
+   *  a time.
+   *
+   *  This is the whole filter substrate, and it is one query. A `groupby` on a
+   *  relation returns the related record's NAME as a scalar, which
+   *  `__selectFields` cannot do at any price -- projecting `ztpfDevices` drags
+   *  the manager's entire sourceData dump along with it, which is how the
+   *  unprojected step collection reached 14 MB and froze the tab. The same
+   *  fleet as facts is a few hundred small rows. */
   function stepFacts(aggRows) {
     return (aggRows || []).map(function (r) {
       return {
@@ -1570,8 +1763,14 @@
         // "how many steps are still in flight" is a sum over the cube rather
         // than an inference from a status vocabulary that lies about it.
         done: !!(r && r.done),
+        // How long ONE step of this fact took. The cube groups BY the clock
+        // column rather than summing it, so every row here is a set of steps
+        // that all took the same time -- which is the only shape a duration
+        // bucket can be read out of. Summing first could say "these 9 steps
+        // took 40 minutes" and never say whether that was one long one.
+        duration: durationBucket(r && r.secs),
         steps: Number(r && r.n) || 0,
-        seconds: Number(r && r.secs) || 0
+        seconds: (Number(r && r.secs) || 0) * (Number(r && r.n) || 0)
       };
     }).filter(function (f) { return f.group !== NO_VALUE; });
   }
@@ -1580,7 +1779,7 @@
   // The step-level axes, in the order the filter panel stacks them. Group name
   // and tag are group-level and handled separately -- a run either carries the
   // tag or it does not, there is no "some of its steps do".
-  var STEP_FACETS = ["device", "action", "trigger", "status", "exception"];
+  var STEP_FACETS = ["device", "action", "trigger", "status", "exception", "duration"];
   R.STEP_FACETS = STEP_FACETS;
 
   /** Hang each run's own facts off it, plus the distinct values it contains.
@@ -1629,7 +1828,7 @@
    *  chip, and a vocabulary read from the whole box would be full of them. */
   function facetVocab(tree) {
     var out = { group: {}, tag: {}, device: {}, action: {}, trigger: {},
-                status: {}, exception: {} };
+                status: {}, exception: {}, duration: {} };
     (tree || []).forEach(function (g) {
       out.group[g.name] = (out.group[g.name] || 0) + 1;
       (g.tags || []).forEach(function (t) { out.tag[t] = (out.tag[t] || 0) + 1; });
@@ -1641,17 +1840,61 @@
     });
     var vocab = {};
     Object.keys(out).forEach(function (axis) {
+      var cmp = axis === "group" ? byNameDesc : axis === "duration" ? byDurationOrder : byCountThenName;
       vocab[axis] = Object.keys(out[axis]).map(function (name) {
         return { name: name, count: out[axis][name] };
-      }).sort(axis === "group" ? byNameDesc : byCountThenName);
+      }).sort(cmp);
     });
     return vocab;
   }
   R.facetVocab = facetVocab;
 
+  /** Same shape as facetVocab, but counted in STEPS rather than in run
+   *  groups -- what a chart slice needs ("how many steps") instead of what a
+   *  filter chip needs ("how many rows would this select"). facetVocab's own
+   *  run-count is right for a chip: a chip reading 12 has to select 12 rows.
+   *  It is wrong for a pie, where a run group with one exception among forty
+   *  clean steps would put "Exceptions Found" at parity with "OK".
+   *
+   *  group/tag are summed off each run's own filtered step total
+   *  (g.steps.total, from R.withFacts) since every step belongs to exactly
+   *  one run group. The STEP_FACETS axes are summed directly off each
+   *  surviving fact's own step count. Both read `factsView` -- the facts a
+   *  filter already narrowed to -- so a pie drawn while chips are active
+   *  describes the same slice of the cube the rest of the page does. */
+  function chartFacetVocab(tree) {
+    var out = { group: {}, tag: {}, device: {}, action: {}, trigger: {},
+                status: {}, exception: {}, duration: {} };
+    (tree || []).forEach(function (g) {
+      var n = (g.steps && g.steps.total) || 0;
+      out.group[g.name] = (out.group[g.name] || 0) + n;
+      (g.tags || []).forEach(function (t) { out.tag[t] = (out.tag[t] || 0) + n; });
+      (g.factsView || g.facts || []).forEach(function (f) {
+        STEP_FACETS.forEach(function (axis) {
+          out[axis][f[axis]] = (out[axis][f[axis]] || 0) + f.steps;
+        });
+      });
+    });
+    var vocab = {};
+    Object.keys(out).forEach(function (axis) {
+      var cmp = axis === "duration" ? byDurationOrder : byCountThenName;
+      vocab[axis] = Object.keys(out[axis]).map(function (name) {
+        return { name: name, count: out[axis][name] };
+      }).filter(function (v) { return v.name !== NO_VALUE && v.count > 0; }).sort(cmp);
+    });
+    return vocab;
+  }
+  R.chartFacetVocab = chartFacetVocab;
+
   // Run names carry their dispatch time (ztpf-<epoch>-<id>), so newest-first
   // is what a reverse name sort gives, and it matches the list underneath.
   function byNameDesc(a, b) { return b.name.localeCompare(a.name); }
+  // Fixed bucket order (<1m .. 10m+), not by count -- a duration axis reads
+  // as a scale, and a scale that reshuffles itself by whichever bucket is
+  // biggest this window is illegible.
+  function byDurationOrder(a, b) {
+    return (DURATION_ORDER[a.name] || 0) - (DURATION_ORDER[b.name] || 0);
+  }
   function byCountThenName(a, b) {
     return (b.count - a.count) ||
            a.name.toLowerCase().localeCompare(b.name.toLowerCase());
@@ -1667,7 +1910,7 @@
 
   function factHaystack(f) {
     return (f.device + " " + f.action + " " + f.trigger + " " + f.status + " " +
-            f.exception).toLowerCase();
+            f.exception + " " + f.duration).toLowerCase();
   }
 
   /** Narrow the run list.
@@ -1836,8 +2079,20 @@
     var rows = view || [];
     var devs = {}, acts = {}, trigs = {};
     var t = { total: 0, complete: 0, failed: 0, running: 0, pending: 0,
-              cancelled: 0, exceptions: 0, seconds: 0, done: 0, inFlight: 0 };
+              cancelled: 0, exceptions: 0, seconds: 0, done: 0, inFlight: 0,
+              queued: 0, runningNow: 0 };
     var declared = 0, declaredDone = 0, timed = 0, timedSecs = 0;
+    // Every fact's own per-step clock, so Step Run Times can report the
+    // spread (min/max) and not just the mean -- an average of 40s means
+    // something different beside a 5s..3m range than beside a 35s..45s one.
+    // This is the STEP's own time, not the run group's wall-clock span: a
+    // run can take twenty minutes end to end while every step in it ran in
+    // under thirty seconds, if most of that twenty minutes was queued.
+    // EXACT, not an average of an average: the fact cube groups BY
+    // stepTimeSeconds (see FACT_AGGREGATES), so every fact is a set of steps
+    // that all took precisely the same time, and f.seconds / f.steps
+    // recovers that one number rather than blending several.
+    var runSeconds = [];
     // A run group is DONE when it has reported every step it declared. This
     // reads the two counters the run group record keeps itself -- totalSteps
     // and totalStepsComplete -- rather than asking the step rows, because the
@@ -1856,12 +2111,26 @@
       (g.factsView || []).forEach(function (f) {
         acts[f.action] = true;
         if (f.trigger && f.trigger !== NO_VALUE) trigs[f.trigger] = true;
+        // Counted off the EXACT status value, not off the pending/running
+        // buckets beside them. These two numbers are tiles, and a tile
+        // selects one chip: if "Steps queued" counted New and Ready as well,
+        // clicking it would narrow the list to fewer steps than the tile
+        // just claimed -- which is the self-contradicting number this whole
+        // band was rebuilt to stop producing.
+        if (f.status === "Queued") t.queued += f.steps;
+        if (f.status === "Running") t.runningNow += f.steps;
+        if (f.steps > 0 && f.seconds > 0) {
+          timed += f.steps;
+          timedSecs += f.seconds;
+          runSeconds.push(f.seconds / f.steps);
+        }
       });
       declared += (g.progress && g.progress.total) || 0;
       declaredDone += (g.progress && g.progress.complete) || 0;
-      if (g.seconds > 0) { timed += 1; timedSecs += g.seconds; }
     });
     var avg = timed ? Math.round(timedSecs / timed) : 0;
+    var minSecs = runSeconds.length ? Math.min.apply(null, runSeconds) : 0;
+    var maxSecs = runSeconds.length ? Math.max.apply(null, runSeconds) : 0;
     return {
       runs: rows.length,
       runsFailed: rows.filter(function (g) { return g.verdict === "failed"; }).length,
@@ -1873,6 +2142,10 @@
       // collapsing them loses the one about variety.
       triggers: Object.keys(trigs).length,
       steps: t.total,
+      // Steps sitting at exactly status=Queued / status=Running -- the two
+      // values the new tiles select. See the note in the fold above.
+      queued: t.queued,
+      runningNow: t.runningNow,
       complete: t.complete,
       failed: t.failed,
       running: t.running,
@@ -1887,54 +2160,59 @@
       runsInProgress: runsInProgress,
       percent: declared ? Math.round(declaredDone / declared * 100) : 0,
       avgSeconds: avg,
-      avgRuntime: humanSeconds(avg)
+      avgRuntime: humanSeconds(avg),
+      // "Mean" and "Avg" name the same arithmetic mean -- the run-time line
+      // shows both because that is how the operator asked for it -- so they
+      // are computed once and read twice.
+      meanSeconds: avg,
+      meanRuntime: humanSeconds(avg),
+      minSeconds: minSecs,
+      minRuntime: humanSeconds(minSecs),
+      maxSeconds: maxSecs,
+      maxRuntime: humanSeconds(maxSecs)
     };
   }
   R.runSummary = runSummary;
 
-  /** One sentence over the runs on screen. Deliberately says nothing about
-   *  what the automation was FOR -- it counts steps, failures and exceptions,
-   *  all of which mean the same thing whatever the action happens to do. */
+  /** THE HEADLINE. One sentence, and it is about PROBLEMS.
+   *
+   *  It answers the only question worth putting at 19px: did anything go
+   *  wrong, and if so how much of it. Failures and exceptions are named
+   *  together because they are different findings -- a step that died and a
+   *  step that ran perfectly and reported drift -- and an operator has to
+   *  know which of the two they are looking at before anything else on the
+   *  page is worth reading.
+   *
+   *  Everything ELSE the window contains -- how many runs, how many devices,
+   *  how new, what was slow -- now belongs to the narrative underneath. The
+   *  old second line said "across 2 of 5 runs, newest ztpf-...", which is
+   *  exactly the kind of thing the narrative says better and in words.
+   *
+   *  The level drives the colour of the whole band: a failure makes it red,
+   *  exceptions alone make it amber. Nothing else changes it, because
+   *  "something is in flight" is not a problem and must not look like one.
+   */
   function runVerdictLine(view, s) {
     var rows = view || [];
-    if (!rows.length) return { level: "none", text: "No runs match.", detail: "" };
-    if (s.failed) {
-      var worst = rows.filter(function (g) { return g.verdict === "failed"; })[0];
-      return {
-        level: "failed",
-        text: s.failed + " step" + (s.failed === 1 ? "" : "s") + " failed",
-        detail: "across " + s.runsFailed + " of " + rows.length + " run" +
-                (rows.length === 1 ? "" : "s") +
-                (worst ? ", newest " + worst.name : "")
-      };
+    var t = s || {};
+    if (!rows.length) return { level: "none", text: "No runs match." };
+    var failed = t.failed || 0;
+    var exc = t.exceptions || 0;
+    function steps(n) { return n + " step" + (n === 1 ? "" : "s"); }
+    if (failed && exc) {
+      return { level: "failed",
+               text: steps(failed) + " failed, " + exc + " with exceptions" };
     }
-    // IN FLIGHT is the stepDone count, not a status roll-up. The status
-    // version of this sentence announced hundreds of steps "still in flight"
-    // on a fleet where every one of them had finished.
-    if (s.inFlight) {
-      return {
-        level: "running",
-        text: s.inFlight + " step" + (s.inFlight === 1 ? "" : "s") + " still in flight",
-        detail: s.complete + " complete of " + s.steps + " reported, across " +
-                rows.length + " run" + (rows.length === 1 ? "" : "s") + ". No failures."
-      };
+    if (failed) {
+      return { level: "failed", text: steps(failed) + " failed, no exceptions" };
     }
-    if (s.exceptions) {
-      return {
-        level: "exception",
-        text: s.exceptions + " step" + (s.exceptions === 1 ? "" : "s") +
-              " reported exceptions",
-        detail: "Every step ran to completion; these found something worth reading."
-      };
+    if (exc) {
+      return { level: "exception",
+               text: steps(exc) + " with exceptions, none failed" };
     }
-    return {
-      level: "healthy",
-      text: "All " + rows.length + " run" + (rows.length === 1 ? "" : "s") + " complete",
-      detail: s.steps + " step" + (s.steps === 1 ? "" : "s") + " across " +
-              s.devices + " device" + (s.devices === 1 ? "" : "s") +
-              " and " + s.actions + " action" + (s.actions === 1 ? "" : "s") +
-              ", no failures or exceptions."
-    };
+    // The quiet case still has to carry a number, or a clean window reads as
+    // a window that was never read.
+    return { level: "healthy", text: steps(t.steps || 0) + ", no reported problems" };
   }
   R.runVerdictLine = runVerdictLine;
 
@@ -1979,7 +2257,10 @@
         // returns a fresh value every digest is how this widget has twice
         // arrived at $rootScope:infdig.
         when: stampRange(aggStamp(r && r.startedAt), aggStamp(r && r.finishedAt)),
-        seconds: Number(r && r.secs) || 0
+        seconds: Number(r && r.secs) || 0,
+        // The same bucket the chip selects, computed on the row itself so the
+        // step list can be narrowed by the duration axis like any other.
+        duration: durationBucket(r && r.secs)
       };
     }).sort(function (a, b) {
       return a.device.localeCompare(b.device) || (a.stepNumber - b.stepNumber);
@@ -2048,7 +2329,8 @@
       }
       if (!q) return true;
       return (r.device + " " + r.name + " " + r.action + " " + r.trigger + " " +
-              r.status + " " + r.exception).toLowerCase().indexOf(q) !== -1;
+              r.status + " " + r.exception + " " + r.duration)
+             .toLowerCase().indexOf(q) !== -1;
     });
   }
   R.filterStepRows = filterStepRows;
@@ -2347,8 +2629,12 @@
                    " on " + devs + ", in " + runs + ".");
     }
     if (label) {
-      openers.push("The last " + label + " holds " + steps + " across " + runs +
-                   " and " + devs + ".");
+      // "The last All time" is not a sentence. The unbounded window is the
+      // one range label that is not a duration, so it gets its own opening
+      // rather than being forced through a phrase built for "7 days".
+      var opening = /^all\b/i.test(label) ? "All time holds "
+                                          : "The last " + label + " holds ";
+      openers.push(opening + steps + " across " + runs + " and " + devs + ".");
     }
     openers.push("Across " + runs + ", " + devs + " " +
                  ((sum.devices || 0) === 1 ? "has" : "have") + " taken " + steps +
@@ -2441,22 +2727,199 @@
       if (show === false) return;
       out.push({ key: key, label: label, value: value });
     }
-    add("runs", "Run groups", v.runs || 0);
-    add("runsRunning", "Running", v.runsInProgress || 0, (v.runsInProgress || 0) > 0);
-    add("runsDone", "Done", v.runsDone || 0, (v.runsDone || 0) > 0);
+    // Title Case throughout -- these read as labels on a stat line, not as
+    // sentence fragments.
+    // NOT the run total: that is the hero number at the left of the band, and
+    // a figure that appears twice in one box teaches that neither copy is the
+    // one to read.
+    add("runsRunning", "Run Groups Running", v.runsInProgress || 0, (v.runsInProgress || 0) > 0);
+    add("runsDone", "Run Groups Done", v.runsDone || 0, (v.runsDone || 0) > 0);
     add("devices", "Devices", v.devices || 0);
     add("steps", "Steps", v.steps || 0);
-    add("inFlight", "Steps in flight", v.inFlight || 0, (v.inFlight || 0) > 0);
-    add("actions", "Automation actions", v.actions || 0);
+    add("inFlight", "Steps In Flight", v.inFlight || 0, (v.inFlight || 0) > 0);
+    add("actions", "Automation Actions", v.actions || 0);
     // "12 automation actions of 3 types" is the shape of a run window, and the
     // second half is not implied by the first -- one type across twelve
     // actions says something different from twelve of them. Dropped only when
     // it is zero, which is the rule for everything here.
-    add("triggers", "Action types", v.triggers || 0, (v.triggers || 0) > 0);
-    add("avgRuntime", "Avg run time", v.avgRuntime || "--", (v.avgSeconds || 0) > 0);
+    add("triggers", "Action Types", v.triggers || 0, (v.triggers || 0) > 0);
+    // Run Time gets its OWN line below this list now (Min/Avg/Mean/Max), not a
+    // single averaged fact buried among the counts -- see view.html's
+    // hl-runtime block, which reads v.min/avg/mean/maxRuntime directly.
     return out;
   }
   R.summaryLines = summaryLines;
+
+  /** A count as a share of the steps on screen. Returned as a whole number
+   *  because the tile has room for "43%" and not for "42.7%", and because a
+   *  decimal point on a count of 7 is false precision. */
+  function pctOf(n, total) {
+    var d = Number(total) || 0;
+    if (d <= 0) return 0;
+    return Math.round((Number(n) || 0) / d * 100);
+  }
+  R.pctOf = pctOf;
+
+  // ======================================================================
+  // THE SUMMARY IS MADE OF FILTERS
+  // ======================================================================
+  /** Split a sentence into plain text and the words that are FILTER VALUES.
+   *
+   *  The headline and the narrative are written out of the same vocabulary
+   *  the chips are built from -- they name devices, actions, action types,
+   *  statuses and run groups because those are the only things there are to
+   *  name. So every one of those words is already a filter the reader can
+   *  apply, and making them click is not decoration: it removes the step
+   *  where you read "the device with the most problems was FG1" and then go
+   *  hunting through eighty chips for FG1.
+   *
+   *  Done by matching the sentence against the vocabulary rather than by
+   *  having each sentence declare its own links. That is the point: a
+   *  narrative phrasing added next year becomes clickable without anyone
+   *  remembering to wire it, and a value that has LEFT the window silently
+   *  stops being a link instead of becoming one that selects nothing.
+   *
+   *  Three rules keep it honest:
+   *   - longest match wins, so "Remote CLI Script" never renders as a link to
+   *     "Remote CLI" with three stray words after it;
+   *   - matches respect word boundaries, so a device called "FG1" is not
+   *     found inside "FG10";
+   *   - values shorter than MIN_LINK characters are skipped entirely. A
+   *     status value of "Ok" would otherwise turn every "ok" in an English
+   *     sentence into a filter.
+   */
+  var MIN_LINK = 3;
+  function isWordChar(c) { return !!c && /[A-Za-z0-9_]/.test(c); }
+
+  /** value -> axis, built from the vocabulary actually on offer. Later axes
+   *  do not overwrite earlier ones: a name that is both a device and an
+   *  action is ambiguous, and the first axis in FACET order is the one the
+   *  reader is most likely to mean. */
+  function linkIndex(vocab, axes) {
+    var idx = {};
+    (axes || Object.keys(vocab || {})).forEach(function (axis) {
+      // A vocabulary axis is only an ARRAY once a fetch has landed -- before
+      // that every axis is the empty selection map the controller starts
+      // with. A mount that filters before its first response would otherwise
+      // throw in here and take the whole tile down with it.
+      var list = (vocab || {})[axis];
+      if (!list || typeof list.length !== "number") return;
+      list.forEach(function (v) {
+        var name = v && v.name;
+        if (!name || name === NO_VALUE) return;
+        if (String(name).length < MIN_LINK) return;
+        if (!idx[name]) idx[name] = axis;
+      });
+    });
+    return idx;
+  }
+  R.linkIndex = linkIndex;
+
+  function linkify(text, idx) {
+    var str = text == null ? "" : String(text);
+    if (!str) return [];
+    var keys = Object.keys(idx || {});
+    if (!keys.length) return [{ text: str }];
+    keys.sort(function (a, b) { return b.length - a.length || a.localeCompare(b); });
+    var lower = str.toLowerCase();
+    var out = [], plain = "", i = 0;
+    function flush() { if (plain) { out.push({ text: plain }); plain = ""; } }
+    while (i < str.length) {
+      var hit = null;
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        if (lower.substr(i, key.length) !== key.toLowerCase()) continue;
+        if (isWordChar(str.charAt(i - 1))) continue;
+        if (isWordChar(str.charAt(i + key.length))) continue;
+        hit = key;
+        break;
+      }
+      if (hit) {
+        flush();
+        // The text is kept as the SENTENCE spells it, not as the vocabulary
+        // does -- the link carries the value it filters on separately, so a
+        // sentence never has to be written in the box's capitalisation.
+        out.push({ text: str.substr(i, hit.length), axis: idx[hit], value: hit });
+        i += hit.length;
+      } else {
+        plain += str.charAt(i);
+        i += 1;
+      }
+    }
+    flush();
+    return out;
+  }
+  R.linkify = linkify;
+
+  // ======================================================================
+  // THE VIEW IS ADDRESSABLE
+  // ======================================================================
+  /** Encode / decode the whole reading position -- time scale, layout, search
+   *  box and every chip -- as ONE query parameter.
+   *
+   *  The point is handover. "The firmware pushes that failed on FG1 last
+   *  fortnight" takes six clicks to reach and is currently impossible to send
+   *  to anyone: the recipient gets the dashboard's default window and a
+   *  description of where to click. A widget whose state lives only in its
+   *  own memory cannot be cited, and a report nobody can cite gets
+   *  screenshotted instead, which is how a number outlives the data.
+   *
+   *  ONE parameter, namespaced, rather than a dozen: this widget is a tenant
+   *  on a page it does not own, and scattering `device=`/`status=` across the
+   *  host's query string is how two tiles come to fight over a key.
+   *
+   *  The spelling is deliberately not JSON. A bookmarked URL is a thing
+   *  people look at, and `?rr=l:grid~f.status:Fail` survives being read aloud
+   *  and pasted into a ticket in a way that a percent-encoded object does
+   *  not. Values are still encoded, because a run group name is allowed to
+   *  contain anything at all. */
+  var ST_PAIR = "~", ST_KV = ":", ST_MULTI = "|";
+
+  function stEnc(v) {
+    return encodeURIComponent(String(v == null ? "" : v))
+      .replace(/~/g, "%7E").replace(/:/g, "%3A").replace(/\|/g, "%7C");
+  }
+  function stDec(v) { try { return decodeURIComponent(String(v || "")); } catch (e) { return ""; } }
+
+  function encodeState(st) {
+    var o = st || {}, out = [];
+    if (o.range) out.push("r" + ST_KV + stEnc(o.range));
+    if (o.layout) out.push("l" + ST_KV + stEnc(o.layout));
+    if (o.q) out.push("q" + ST_KV + stEnc(o.q));
+    var f = o.facet || {};
+    // Sorted, so the same reading position always encodes to the same string
+    // -- otherwise every digest looks like a change and the address bar is
+    // rewritten forever.
+    Object.keys(f).sort().forEach(function (axis) {
+      var vals = (f[axis] || []).slice().sort();
+      if (!vals.length) return;
+      out.push("f." + axis + ST_KV + vals.map(stEnc).join(ST_MULTI));
+    });
+    return out.join(ST_PAIR);
+  }
+  R.encodeState = encodeState;
+
+  /** The inverse, and it must never throw: this reads a string a human may
+   *  well have hand-edited, and a malformed one has to degrade to "no filters
+   *  requested" rather than to a widget that will not mount. */
+  function decodeState(str) {
+    var out = { facet: {} };
+    String(str || "").split(ST_PAIR).forEach(function (pair) {
+      if (!pair) return;
+      var cut = pair.indexOf(ST_KV);
+      if (cut < 0) return;
+      var k = pair.slice(0, cut), v = pair.slice(cut + 1);
+      if (k === "r") out.range = stDec(v);
+      else if (k === "l") out.layout = stDec(v);
+      else if (k === "q") out.q = stDec(v);
+      else if (k.indexOf("f.") === 0 && k.length > 2) {
+        var vals = v.split(ST_MULTI).map(stDec).filter(function (x) { return x !== ""; });
+        if (vals.length) out.facet[k.slice(2)] = vals;
+      }
+    });
+    return out;
+  }
+  R.decodeState = decodeState;
 
   /** RUN GROUPS, summarised -- one row per dispatch, no step detail. */
   R.csvRunGroupsView = function (view) {

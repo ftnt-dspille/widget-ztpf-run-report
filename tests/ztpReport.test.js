@@ -1362,6 +1362,137 @@ describe("run groups done vs running, by their own declared counters", () => {
   });
 });
 
+describe("Step Run Times: min/avg/mean/max, from the STEP's own clock, not the run's", () => {
+  // ONE step's own time -- the run's wall-clock span (g.seconds) is a
+  // different number entirely (a run can take twenty minutes end to end
+  // while every step in it ran under thirty seconds, if most of that time
+  // was queued). runSummary reads f.seconds/f.steps off each fact instead --
+  // exact, because the fact cube groups BY stepTimeSeconds (see
+  // FACT_AGGREGATES), so every fact is a set of steps that all took
+  // precisely the one time named here.
+  const timedRun = (name, secs) => R.withFacts(
+    { name, totalSteps: 1, complete: 1, facts: [] },
+    [{ device: "d", action: "a", trigger: "t", status: "Complete",
+       exception: "OK", duration: R.durationBucket(secs), done: true,
+       steps: 1, seconds: secs }]);
+
+  test("min and max are the smallest and largest TIMED step, not a rounding of the mean", () => {
+    const s = R.runSummary([timedRun("a", 100), timedRun("b", 200), timedRun("c", 600)]);
+    expect(s.minSeconds).toBe(100);
+    expect(s.maxSeconds).toBe(600);
+    expect(s.avgSeconds).toBe(300);        // (100+200+600)/3
+    // Avg and Mean name the same arithmetic mean -- the operator asked for
+    // both labels, so both fields carry the identical computed value.
+    expect(s.meanSeconds).toBe(s.avgSeconds);
+    expect(s.minRuntime).toBe(R.humanSeconds(100));
+    expect(s.maxRuntime).toBe(R.humanSeconds(600));
+    expect(s.meanRuntime).toBe(s.avgRuntime);
+  });
+
+  test("an untimed run does not drag min down to zero", () => {
+    const untimed = R.withFacts({ name: "z", totalSteps: 1, complete: 0, facts: [] }, []);
+    const s = R.runSummary([timedRun("a", 100), untimed]);
+    expect(s.minSeconds).toBe(100);
+    expect(s.maxSeconds).toBe(100);
+  });
+
+  test("no timed step at all reports zero, not NaN or -Infinity", () => {
+    const untimed = R.withFacts({ name: "z", totalSteps: 1, complete: 0, facts: [] }, []);
+    const s = R.runSummary([untimed]);
+    expect(s.minSeconds).toBe(0);
+    expect(s.maxSeconds).toBe(0);
+    expect(s.minRuntime).toBe("--");
+    expect(s.maxRuntime).toBe("--");
+  });
+});
+
+describe("summaryLines are Title Case, and Run Time/Run Groups are no longer among them", () => {
+  test("every label reads as a title, not a sentence fragment", () => {
+    const s = R.runSummary([R.withFacts({ name: "a", totalSteps: 2, complete: 2, facts: [
+      { device: "FG1", action: "A", trigger: "T", status: "Complete", exception: "OK", done: true, steps: 2, seconds: 30 }
+    ] }, [{ device: "FG1", action: "A", trigger: "T", status: "Complete", exception: "OK", done: true, steps: 2, seconds: 30 }])]);
+    const lines = R.summaryLines(s);
+    const byKey = {};
+    lines.forEach((l) => { byKey[l.key] = l.label; });
+    // NOT a fact any more -- it is the hero number at the left of the band,
+    // and a figure printed twice in one box teaches that neither copy is the
+    // one to read.
+    expect(byKey.runs).toBeUndefined();
+    expect(byKey.actions).toBe("Automation Actions");
+    expect(byKey.triggers).toBe("Action Types");
+    // Run Time moved to its own line in the template (summary.min/avg/mean/
+    // maxRuntime, read directly) -- it must not also appear as a fact here,
+    // or the widget would show it twice.
+    expect(lines.some((l) => l.key === "avgRuntime")).toBe(false);
+  });
+});
+
+describe("R.lineSeries buckets a run's own steps into the hour or day it started", () => {
+  const HOUR = 3600, DAY = 86400;
+  // A real epoch, not 0 -- lineSeries treats a falsy createDate as "never
+  // reported", which the third test below relies on.
+  const BASE = DAY * 20000;
+  function runAt(name, createDate, tally) {
+    var g = { name: name, createDate: createDate, steps: tally };
+    return g;
+  }
+
+  test("hourly buckets two runs an hour apart separately", () => {
+    var rows = [
+      runAt("a", BASE,        { complete: 3, failed: 0, running: 0, pending: 0, exceptions: 0 }),
+      runAt("b", BASE + HOUR, { complete: 1, failed: 2, running: 0, pending: 0, exceptions: 0 })
+    ];
+    var chart = R.lineSeries(rows, { hourly: true });
+    expect(chart.hourly).toBe(true);
+    expect(chart.buckets.length).toBe(2);
+    var complete = chart.series.find(function (s) { return s.key === "complete"; });
+    var failed = chart.series.find(function (s) { return s.key === "failed"; });
+    expect(complete.total).toBe(4);   // 3 from a + 1 from b
+    expect(failed.total).toBe(2);
+  });
+
+  test("day buckets fold every run in the same day into one point", () => {
+    var rows = [
+      runAt("a", BASE,            { complete: 2, failed: 0, running: 0, pending: 0, exceptions: 0 }),
+      runAt("b", BASE + HOUR * 5, { complete: 3, failed: 0, running: 0, pending: 0, exceptions: 0 }),
+      runAt("c", BASE + DAY,      { complete: 0, failed: 1, running: 0, pending: 0, exceptions: 0 })
+    ];
+    var chart = R.lineSeries(rows, { hourly: false });
+    expect(chart.buckets.length).toBe(2);
+    var complete = chart.series.find(function (s) { return s.key === "complete"; });
+    expect(complete.points[0].value).toBe(5);   // a + b folded into day 0
+  });
+
+  test("a run with no createDate is skipped rather than landing in an epoch-zero bucket", () => {
+    var rows = [runAt("a", 0, { complete: 1, failed: 0, running: 0, pending: 0, exceptions: 0 })];
+    var chart = R.lineSeries(rows, { hourly: false });
+    expect(chart.buckets.length).toBe(0);
+    expect(chart.series).toEqual([]);
+  });
+
+  test("R.isHourlyRange follows the picked time scale, not the run data", () => {
+    expect(R.isHourlyRange("24h")).toBe(true);
+    expect(R.isHourlyRange("72h")).toBe(true);
+    expect(R.isHourlyRange("7d")).toBe(false);
+    expect(R.isHourlyRange("all")).toBe(false);
+  });
+});
+
+describe("R.facetDonut turns a facet's vocab into slices a pie can draw", () => {
+  test("status keeps its own picklist colour", () => {
+    var d = R.facetDonut("status", [{ name: "Complete", count: 3 }, { name: "Fail", count: 1 }]);
+    expect(d.total).toBe(4);
+    expect(d.arcs.find(function (a) { return a.label === "Complete"; }).color)
+      .toBe(R.statusColor("Complete"));
+  });
+
+  test("a non-status facet cycles the neutral palette instead", () => {
+    var d = R.facetDonut("device", [{ name: "FG1", count: 2 }, { name: "FG2", count: 5 }]);
+    expect(d.arcs[0].color).toBe(R.FACET_PALETTE[0]);
+    expect(d.arcs[1].color).toBe(R.FACET_PALETTE[1]);
+  });
+});
+
 describe("the step list carries what a drill-down needs", () => {
   const agg = [{
     uuid: "9b4624e3", device: "fgt-pair-4-primary", stepNumber: 5,

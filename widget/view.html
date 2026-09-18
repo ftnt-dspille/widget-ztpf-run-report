@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.23/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.33/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -60,6 +60,8 @@
 .ztp-rr .rr-seg button:last-child { border-right: 0; }
 .ztp-rr .rr-seg button:hover { background: var(--rr-hover); }
 .ztp-rr .rr-seg button.on { background: var(--rr-accent); color: #fff; font-weight: 600; }
+.ztp-rr .rr-seg-icon button { padding: 6px 10px; display: inline-flex; align-items: center; }
+.ztp-rr .rr-seg-icon svg { display: block; }
 
 /* headline + KPI strip share one row once there is room for both. Below
    1100px they stack, exactly as before. */
@@ -72,7 +74,24 @@
 .ztp-rr .rr-headline.lvl-failed { border-left-color: var(--rr-fail); background: rgba(242,85,90,.07); }
 .ztp-rr .rr-headline.lvl-running { border-left-color: var(--rr-run); background: rgba(56,189,248,.07); }
 .ztp-rr .rr-headline.lvl-healthy { border-left-color: var(--rr-ok); background: rgba(53,201,138,.07); }
+/* EXCEPTIONS ALONE ARE AMBER. A window where nothing failed but several
+   steps reported drift is not a healthy window and must not be green; it is
+   also not a broken one and must not be red. The band had no third colour,
+   so this case used to render in whatever the fall-through was. */
+.ztp-rr .rr-headline.lvl-exception { border-left-color: var(--rr-exc); background: rgba(240,166,58,.08); }
 .ztp-rr .rr-headline.lvl-none { border-left-color: var(--rr-wait); }
+.ztp-rr .rr-headline .hl-hero { text-align: center; flex: 0 0 auto; }
+.ztp-rr .rr-headline .hl-nl { font-size: var(--rr-t-micro); text-transform: uppercase;
+  letter-spacing: .06em; opacity: .6; margin-top: 3px; }
+/* A filterable word inside a sentence. It has to read as PROSE first and as a
+   control second -- a row of buttons where a sentence should be is unreadable
+   -- so it inherits the type it sits in and earns an underline only on the
+   hover that proves it is one. */
+.ztp-rr .narr-link { border: 0; background: transparent; padding: 0; font: inherit;
+  color: inherit; cursor: pointer; border-bottom: 1px dashed var(--rr-line);
+  line-height: inherit; }
+.ztp-rr .narr-link:hover { color: var(--rr-accent); border-bottom-color: var(--rr-accent); }
+.ztp-rr .narr-link.on { color: var(--rr-accent); border-bottom-style: solid; font-weight: 600; }
 .ztp-rr .rr-headline .hl-n { font-size: var(--rr-t-hero); font-weight: 700; line-height: 1; letter-spacing: -.02em; }
 .ztp-rr .rr-headline .hl-body { flex: 1; min-width: 200px; }
 .ztp-rr .rr-headline .hl-text { font-size: 19px; font-weight: 600; line-height: 1.25; }
@@ -85,6 +104,7 @@
 .ztp-rr .lvl-failed .hl-n { color: var(--rr-fail); }
 .ztp-rr .lvl-running .hl-n { color: var(--rr-run); }
 .ztp-rr .lvl-healthy .hl-n { color: var(--rr-ok); }
+.ztp-rr .lvl-exception .hl-n { color: var(--rr-exc); }
 
 /* KPI strip. A GRID, not a stretch-flex: with `flex: 1` seven tiles on a wide
    dashboard each inflate to ~270px of mostly padding. auto-fit with a sane max
@@ -95,7 +115,15 @@
   /* margin:0 is load-bearing -- the platform ships Bootstrap, and any
      generic modifier class we add here inherits its box rules. */
   margin: 0; }
+/* CENTRED, because a tile is now three stacked things -- count, share,
+   label -- and three left-aligned lines of different lengths read as a
+   ragged list rather than as one figure. */
+.ztp-rr .rr-kpi { text-align: center; }
 .ztp-rr .rr-kpi .n { font-size: var(--rr-t-num); font-weight: 700; line-height: 1; letter-spacing: -.02em; }
+/* The share, directly under the number it qualifies and visibly subordinate
+   to it: the count is what the chip selects, the percent is only there to
+   make two tiles comparable. */
+.ztp-rr .rr-kpi .p { font-size: var(--rr-t-micro); opacity: .6; margin-top: 2px; line-height: 1; }
 .ztp-rr .rr-kpi .l { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; opacity: .65; margin-top: 4px; line-height: 1.25; }
 /* NOT `.alert` -- that is Bootstrap's, and the platform theme gives it
    `margin-bottom: 20px`, which shrank this tile relative to its
@@ -113,19 +141,106 @@
    same numbers in all three. It used to shrink to 18px outside the answer
    layout, which made the type jump when you switched views. One size. */
 
-/* charts row */
-.ztp-rr .rr-charts { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
-.ztp-rr .rr-card { border: 1px solid var(--rr-line); border-radius: 6px; padding: 12px 14px; background: rgba(128,128,128,.04); }
+/* charts row.
+   GRID, not flex-wrap: a flex row stretches every card in it to the tallest
+   card's height, so one facet with fifteen values (TAG, RUN GROUP) forced
+   short ones (STEP STATUS, a two-slice pie) to inflate into mostly-empty
+   panels below their own content -- the "awkward layout" a wrapping flex row
+   of ragged-height boxes always produces. `align-items: start` lets each
+   card be exactly as tall as its own content; the legend's own max-height
+   below caps how tall "its own content" gets to be. */
+.ztp-rr .rr-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 14px; align-items: start; margin-bottom: 16px; }
+.ztp-rr .rr-card { border: 1px solid var(--rr-line); border-radius: 6px; padding: 14px 18px; background: rgba(128,128,128,.04); }
 .ztp-rr .rr-card h4 { margin: 0 0 10px; font-size: var(--rr-t-micro); text-transform: uppercase; letter-spacing: .06em; opacity: .7; font-weight: 600; }
-.ztp-rr .rr-card.mix { flex: 0 0 320px; display: flex; gap: 14px; align-items: center; }
+.ztp-rr .rr-card.mix { display: flex; gap: 14px; align-items: center; }
 .ztp-rr .rr-card.bars { flex: 1; min-width: 300px; }
-.ztp-rr .rr-card.trend { flex: 1; min-width: 300px; }
+/* The trend card is the widest thing on the charts tab -- it reads a whole
+   window of history, so it gets the full row to itself rather than sharing
+   with the first pie the way the KPI-strip cards share width. */
+.ztp-rr .rr-card.trend { grid-column: 1 / -1; }
+/* FOCUSED: one card takes the whole grid, at a size worth reading from
+   across a room. Its siblings are removed from the DOM (`ng-if` in the
+   template), not merely hidden, so the grid has nothing else to lay out. */
+.ztp-rr .rr-charts.has-focus { grid-template-columns: 1fr; }
+.ztp-rr .rr-card.rr-focused { grid-column: 1 / -1; padding: 28px 34px; }
+.ztp-rr .rr-card.rr-focused .rr-linechart { height: 460px; }
+/* A focused PIE gets a whole reading, not just a bigger version of the tile:
+   centred on the row instead of hugging the left edge, room between the ring
+   and the list instead of the tile's tight 14px, and the list itself flows
+   into columns so fifteen values read as a short wide block instead of one
+   long scrolling strip with the whole right half of the row sitting empty. */
+.ztp-rr .rr-card.rr-focused .rr-chart-pie-row { justify-content: center; gap: 48px; padding: 10px 0; }
+.ztp-rr .rr-card.rr-focused .rr-pie-svg { width: 340px; height: 340px; }
+.ztp-rr .rr-card.rr-focused .rr-donut-hole-label .dh-n { font-size: 26px; }
+.ztp-rr .rr-card.rr-focused .rr-donut-hole-label .dh-l { font-size: 12px; }
+/* This selector needs to out-rank `.rr-chart-pie-row .rr-legend`'s own
+   max-height below on specificity, not source order -- two classes on the
+   same ancestor chain length is a trap the moment either rule gets
+   reordered, so `.rr-focused` doubles up here rather than relying on
+   appearing later in the file. */
+.ztp-rr .rr-card.rr-focused .rr-chart-pie-row .rr-legend { font-size: 14px; max-height: 420px;
+  max-width: 480px; columns: 2; column-gap: 28px; }
+.ztp-rr .rr-card.rr-focused .rr-chart-pie-row .rr-legend li { break-inside: avoid; }
 .ztp-rr .rr-legend { list-style: none; margin: 0; padding: 0; font-size: 12px; }
 .ztp-rr .rr-legend li { margin: 4px 0; display: flex; align-items: center; gap: 7px; }
 .ztp-rr .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: 0 0 auto; }
 .ztp-rr .rr-legend b { margin-left: auto; padding-left: 10px; }
 .ztp-rr .donut-hole { font-size: var(--rr-t-micro); opacity: .7; }
 .ztp-rr .donut-total { font-size: 22px; font-weight: 700; }
+
+/* ---- CHARTS layout ---------------------------------------------------- */
+.ztp-rr .rr-chart-card { display: flex; flex-direction: column; }
+.ztp-rr .rr-chart-head { display: flex; align-items: center; gap: 6px; }
+.ztp-rr .rr-chart-min, .ztp-rr .rr-chart-focus { margin: 0; }
+.ztp-rr .rr-chart-focus { border: 0; background: transparent; color: inherit; opacity: .45; cursor: pointer;
+  padding: 0 2px; line-height: 1; }
+.ztp-rr .rr-chart-focus:hover, .ztp-rr .rr-chart-focus.on { opacity: 1; color: var(--rr-accent); }
+.ztp-rr .rr-chart-pie-body { width: 100%; }
+.ztp-rr .rr-chart-pie-row { display: flex; gap: 14px; align-items: center; }
+.ztp-rr .rr-chart-sub { margin-left: auto; font-weight: 400; text-transform: none;
+  letter-spacing: normal; opacity: .7; }
+.ztp-rr .rr-linechart-plot { position: relative; }
+.ztp-rr .rr-linechart-xaxis { position: relative; height: 16px; margin-top: 2px; }
+.ztp-rr .rr-linechart { width: 100%; height: 280px; display: block; }
+.ztp-rr .rr-linechart polyline { vector-effect: non-scaling-stroke; }
+.ztp-rr .rr-axis-grid { stroke: var(--rr-line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+/* Positioned as a percentage of the SAME box the svg fills, not of the
+   viewBox -- the svg's `100%` height/width already does the viewBox->box
+   scaling, so reusing viewBox units here would double it. */
+.ztp-rr .rr-axis-y-label { position: absolute; left: 0; transform: translateY(-50%);
+  font-size: 10px; opacity: .55; font-variant-numeric: tabular-nums; }
+.ztp-rr .rr-axis-x-label { position: absolute; top: 0; transform: translateX(-50%);
+  font-size: 10px; opacity: .55; white-space: nowrap; }
+/* The donut's own hollow centre, over the SVG rather than in it: an SVG
+   <text> has to be laid out in the same 0-140 coordinate space as the
+   slices, which makes a two-line "label + count" wrap a fight with viewBox
+   math. A plain centered div over a `position: relative` wrapper does not
+   care what units the chart is drawn in. */
+.ztp-rr .rr-donut-wrap { position: relative; flex: 0 0 auto; display: flex; }
+.ztp-rr .rr-donut-hole-label { position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; text-align: center; pointer-events: none;
+  padding: 0 14%; line-height: 1.2; }
+.ztp-rr .rr-donut-hole-label .dh-n { font-size: 15px; font-weight: 700; }
+.ztp-rr .rr-donut-hole-label .dh-l { font-size: 9px; opacity: .7; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; max-width: 100%; }
+/* A slice is a FILTER, same as a chip -- it gets the chip's pointer and
+   selected treatment, not a chart's usual inert hover. Hovering ALSO answers
+   "what is this slice" without a trip to the legend: it echoes into the
+   donut's own centre (see .rr-donut-hole-label above) and highlights the
+   matching legend row, so the reader never has to eyeball-match a colour
+   across the gap between the ring and the list. */
+.ztp-rr .rr-pie-slice { cursor: pointer; stroke: var(--rr-fill); stroke-width: 1; }
+.ztp-rr .rr-pie-slice:hover { opacity: .85; }
+.ztp-rr .rr-pie-slice.on { stroke: var(--rr-accent); stroke-width: 2; }
+.ztp-rr .rr-legend-click li { cursor: pointer; border-radius: 4px; padding: 2px 4px; margin: 2px -4px; }
+.ztp-rr .rr-legend-click li.hover { background: var(--rr-hover); }
+/* Long vocabularies (Tag, Run group) used to set the whole card's height;
+   now they scroll in place at roughly the donut's own height, so a
+   fifteen-value facet sits beside a two-value one without towering over it. */
+.ztp-rr .rr-chart-pie-row .rr-legend { max-height: 168px; overflow-y: auto; padding-right: 4px; }
+.ztp-rr .rr-legend-click li:hover { background: var(--rr-hover); }
+.ztp-rr .rr-legend-click li.on { color: var(--rr-accent); font-weight: 600; }
 
 /* per-device bars */
 .ztp-rr .bar-row { display: flex; align-items: center; gap: 8px; margin: 5px 0; font-size: 12px; }
@@ -225,6 +340,13 @@
 .ztp-rr table { width: 100%; border-collapse: collapse; font-size: var(--rr-t-body); }
 .ztp-rr th, .ztp-rr td { padding: 9px 14px; text-align: left; border-bottom: 1px solid rgba(128,128,128,.14); }
 .ztp-rr thead th { position: sticky; top: 0; z-index: 1; background: rgba(128,128,128,.09); backdrop-filter: blur(6px); }
+/* A rendered step report can embed several of its own tables (Summary, Diff
+   Results, ...) inside one scrolling .step-doc box. Letting each keep the
+   sticky-header treatment above stacks multiple translucent headers on top of
+   one another as you scroll past table boundaries, ghosting old header text
+   over new rows. These are short reference tables, not long lists, so a
+   sticky header buys nothing here. */
+.ztp-rr .md-body table.md-table thead th { position: static; backdrop-filter: none; }
 .ztp-rr th { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; opacity: .7; font-weight: 700; white-space: nowrap; }
 .ztp-rr tbody tr:last-child td { border-bottom: 0; }
 /* Numeric columns: tabular figures, right-aligned. Ragged left-aligned numbers
@@ -524,6 +646,8 @@
 .ztp-rr .hl-facts li { display: flex; align-items: baseline; gap: 5px; }
 .ztp-rr .hl-facts .f-l { font-size: var(--rr-t-micro); opacity: .6; }
 .ztp-rr .hl-facts .f-n { font-size: var(--rr-t-body); font-weight: 700; }
+.ztp-rr .hl-runtime { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 14px; margin-top: 6px; }
+.ztp-rr .hl-runtime-stat { display: flex; align-items: baseline; gap: 5px; }
 
 /* ---- the export menu -------------------------------------------------- */
 .ztp-rr .rr-menu { position: relative; display: inline-flex; }
@@ -570,6 +694,22 @@
    holds its slot whether or not the row is hovered -- an arrow that only
    appears on hover is an arrow nobody knows is there -- but it stays quiet
    until it is pointed at. */
+/* Sits between the name and the open-record arrow, so a row reads
+   name -> narrow to it -> open it. Quiet until hovered: it is on every row,
+   and a column of bright buttons would out-shout the run names themselves. */
+/* The all-reports caret lives in a header cell, where the per-row carets
+   below it are centred in a 22px column -- so it has to line up with them
+   exactly or the column reads as bent. */
+.ztp-rr table.rr-steps th.c-x { text-align: center; }
+.ztp-rr .step-caret.allrep { opacity: .55; }
+.ztp-rr .step-caret.allrep:hover { opacity: 1; color: var(--rr-accent); }
+.ztp-rr .rr-rowfilter { display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid var(--rr-line); background: transparent; color: inherit;
+  border-radius: 4px; padding: 1px 6px; margin-left: 6px; cursor: pointer;
+  font-size: var(--rr-t-micro); opacity: .62; white-space: nowrap; line-height: 1.5; }
+.ztp-rr .rr-rowfilter:hover { opacity: 1; color: var(--rr-accent); border-color: var(--rr-accent); }
+.ztp-rr .rr-rowfilter.on { opacity: 1; color: var(--rr-accent); border-color: var(--rr-accent);
+  background: rgba(42,168,201,.12); }
 .ztp-rr .rr-open { display: inline-block; margin-left: 4px; font-size: 11px; line-height: 1;
   color: inherit; opacity: .35; text-decoration: none; cursor: pointer; }
 .ztp-rr .rr-open:hover { opacity: 1; color: var(--rr-accent); }
@@ -591,7 +731,12 @@
 .ztp-rr table.rr-steps .ell { display: inline-block; max-width: 100%; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .ztp-rr table.rr-steps .c-dev { max-width: 150px; }
-.ztp-rr table.rr-steps .c-step { max-width: 210px; }
+/* NOT capped. The table has no table-layout: fixed, so an auto-layout column
+   already grows to its content up to whatever room the row has left once
+   every OTHER column has taken its own (1%-idiom or capped) share -- and the
+   step name is the one column an operator actually reads start to finish, so
+   it should get that leftover width, not a guessed pixel ceiling that leaves
+   it truncating into "..." beside a mostly-empty Automation Action column. */
 .ztp-rr table.rr-steps .c-act { max-width: 190px; }
 .ztp-rr table.rr-steps .c-trg { max-width: 160px; }
 .ztp-rr table.rr-steps .c-when { width: 1%; white-space: nowrap; opacity: .8; }
@@ -616,10 +761,27 @@
          action -- it decides what the whole page below is about, and reading
          it out of a row of Refresh/Export/PDF made the most consequential
          control on the widget look like the least. -->
-    <span class="rr-seg" data-ng-if="!loading && !error" data-testid="rr-layout-switch">
+    <!-- ICON-ONLY: three tabs is still a row of prose beside the title once
+         each carries a full word, and the words duplicate what the hint
+         tooltip already says. The label is not gone, just moved to hover --
+         `title` is what a mouseover already meant on every other button here. -->
+    <span class="rr-seg rr-seg-icon" data-ng-if="!loading && !error" data-testid="rr-layout-switch">
       <button data-ng-repeat="L in LAYOUTS" data-ng-class="{on: isLayout(L.id)}"
-              data-ng-click="setLayout(L.id)" title="{{ L.hint }}"
-              data-testid="rr-layout-{{L.id}}">{{ L.label }}</button>
+              data-ng-click="setLayout(L.id)" title="{{ L.label }}"
+              aria-label="{{ L.label }}"
+              data-testid="rr-layout-{{L.id}}">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+          <path data-ng-if="L.icon === 'charts'"
+                d="M2 13.5h12M4 13V7.5M8 13V3M12 13v-4" stroke="currentColor" stroke-width="1.6"
+                fill="none" stroke-linecap="round"></path>
+          <path data-ng-if="L.icon === 'groups'"
+                d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.6"
+                fill="none" stroke-linecap="round"></path>
+          <path data-ng-if="L.icon === 'grid'"
+                d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z" stroke="currentColor"
+                stroke-width="1.4" fill="none"></path>
+        </svg>
+      </button>
     </span>
     <div class="rr-actions">
       <!-- Background, like the timer: a manual refresh should not blank the
@@ -706,15 +868,42 @@
       <div class="rr-headline" data-ng-if="verdictLine"
            data-ng-class="'lvl-' + verdictLine.level"
            data-testid="rr-headline">
-        <div class="hl-n" data-testid="rr-headline-n">{{ summary.failed || summary.exceptions || summary.runs }}</div>
+        <!-- THE HERO NUMBER is the size of the window: how many dispatches
+             this report is about. It used to be whichever of failed /
+             exceptions / runs happened to be non-zero, so the same digit
+             position meant a different thing on Tuesday than on Monday and
+             the only way to know which was to read the sentence beside it.
+             The problems it used to show are now in that sentence, spelled
+             out and counted separately. -->
+        <div class="hl-hero">
+          <div class="hl-n" data-testid="rr-headline-n">{{ summary.runs }}</div>
+          <div class="hl-nl">run group{{ summary.runs === 1 ? '' : 's' }}</div>
+        </div>
         <div class="hl-body">
-          <div class="hl-text" data-testid="rr-headline-text">{{ verdictLine.text }}</div>
-          <div class="hl-detail" data-ng-if="verdictLine.detail">{{ verdictLine.detail }}</div>
+          <!-- The sentence, with every word that is a FILTER rendered as one.
+               The parts are precomputed in applyFilter -- an expression that
+               splits a string per digest returns a fresh array every time,
+               which never settles. -->
+          <div class="hl-text" data-testid="rr-headline-text"><span
+              data-ng-repeat="part in verdictParts track by $index"><button
+              class="narr-link" data-ng-if="part.axis"
+              data-ng-class="{on: facetOn(part.axis, part.value)}"
+              data-ng-click="partToggle(part)"
+              title="Filter to {{ part.value }}"
+              data-testid="rr-headline-link">{{ part.text }}</button><span
+              data-ng-if="!part.axis">{{ part.text }}</span></span></div>
           <!-- THE NARRATIVE. Picked at random from the observations that are
                actually true of this window, so it must be computed in
                applyFilter and only READ here: an expression that returns a
                new string every digest never settles. -->
-          <p class="hl-narr" data-ng-if="narrative" data-testid="rr-narrative">{{ narrative }}</p>
+          <p class="hl-narr" data-ng-if="narrative" data-testid="rr-narrative"><span
+              data-ng-repeat="part in narrativeParts track by $index"><button
+              class="narr-link" data-ng-if="part.axis"
+              data-ng-class="{on: facetOn(part.axis, part.value)}"
+              data-ng-click="partToggle(part)"
+              title="Filter to {{ part.value }}"
+              data-testid="rr-narrative-link">{{ part.text }}</button><span
+              data-ng-if="!part.axis">{{ part.text }}</span></span></p>
           <!-- Precomputed in applyFilter, never built in this expression: an
                ng-repeat over a function that returns a fresh array is
                $rootScope:infdig, which presents as a page that renders its
@@ -725,6 +914,18 @@
               <span class="f-l">{{ f.label }}</span><b class="f-n">{{ f.value }}</b>
             </li>
           </ul>
+          <!-- Run Time gets its OWN line, not one fact among the counts above:
+               a single averaged clock hides whether the batch ran evenly or a
+               couple of stragglers dragged the mean out -- Min/Max say that at
+               a glance. Gated on avgSeconds, same as the old single fact was:
+               no timed run in the window means nothing to report. -->
+          <div class="hl-runtime" data-ng-if="summary.avgSeconds > 0" data-testid="rr-runtime">
+            <span class="f-l">Step Run Times:</span>
+            <span class="hl-runtime-stat"><span class="f-l">Min</span><b class="f-n">{{ summary.minRuntime }}</b></span>
+            <span class="hl-runtime-stat"><span class="f-l">Avg</span><b class="f-n">{{ summary.avgRuntime }}</b></span>
+            <span class="hl-runtime-stat"><span class="f-l">Mean</span><b class="f-n">{{ summary.meanRuntime }}</b></span>
+            <span class="hl-runtime-stat"><span class="f-l">Max</span><b class="f-n">{{ summary.maxRuntime }}</b></span>
+          </div>
         </div>
       </div>
 
@@ -735,21 +936,51 @@
            selecting opens the filter panel -- a filter the user cannot see is
            the unseeable state this widget refuses to create. -->
       <div class="rr-kpis" data-testid="rr-kpis-runs">
+        <!-- IN THE ORDER A STEP LIVES: queued, running, complete, failed,
+             and then the one that is not a life stage at all -- a step can be
+             Complete and still have reported exceptions, so it sits last
+             rather than pretending to be a sixth state.
+
+             Every tile carries a COUNT and its share of the steps on screen.
+             The count is what the chip selects; the percent is what makes two
+             tiles comparable, and it is always taken against the same
+             denominator (see stepPct) so they can be read against each other
+             rather than each against its own private total. -->
+        <div class="rr-kpi clickable" data-ng-class="{on: facetOn('status', 'Queued')}"
+             data-ng-click="filterQueued()"
+             title="Filter to steps waiting to start"
+             data-testid="kpi-steps-queued">
+          <div class="n">{{ summary.queued }}</div>
+          <div class="p">({{ stepPct(summary.queued) }}%)</div>
+          <div class="l">Steps queued</div></div>
+        <div class="rr-kpi clickable" data-ng-class="{on: facetOn('status', 'Running')}"
+             data-ng-click="filterRunning()"
+             title="Filter to steps currently running"
+             data-testid="kpi-steps-running">
+          <div class="n">{{ summary.runningNow }}</div>
+          <div class="p">({{ stepPct(summary.runningNow) }}%)</div>
+          <div class="l">Steps running</div></div>
         <div class="rr-kpi clickable" data-ng-class="{good: summary.percent >= 100, on: facetOn('status', 'Complete')}"
              data-ng-click="filterComplete()"
              title="Filter to completed steps"
              data-testid="kpi-progress">
-          <div class="n">{{ summary.percent }}%</div><div class="l">Steps complete</div></div>
+          <div class="n">{{ summary.complete }}</div>
+          <div class="p">({{ stepPct(summary.complete) }}%)</div>
+          <div class="l">Steps complete</div></div>
         <div class="rr-kpi clickable" data-ng-class="{'rr-alert': summary.failed > 0, on: facetOn('status', 'Fail')}"
              data-ng-click="filterFailed()"
              title="Filter to failed steps"
              data-testid="kpi-steps-failed">
-          <div class="n">{{ summary.failed }}</div><div class="l">Steps failed</div></div>
+          <div class="n">{{ summary.failed }}</div>
+          <div class="p">({{ stepPct(summary.failed) }}%)</div>
+          <div class="l">Steps failed</div></div>
         <div class="rr-kpi clickable" data-ng-class="{'rr-warnk': summary.exceptions > 0, on: facetOn('exception', 'Exceptions Found')}"
              data-ng-click="filterExceptions()"
              title="Filter to steps that reported exceptions"
              data-testid="kpi-exceptions">
-          <div class="n">{{ summary.exceptions }}</div><div class="l">Exceptions</div></div>
+          <div class="n">{{ summary.exceptions }}</div>
+          <div class="p">({{ stepPct(summary.exceptions) }}%)</div>
+          <div class="l">Steps with exceptions</div></div>
       </div>
     </div>
 
@@ -850,13 +1081,222 @@
          and a count, where it was read as another filter; and there were two
          of them, one per view, both saying "Expand all" and neither admitting
          that the second click collapses. The verb follows the state. -->
-    <div class="rr-listbar">
+    <div class="rr-listbar" data-ng-if="!isLayout('charts')">
       <button class="rr-btn" data-ng-click="expandCollapseAll()"
               data-ng-attr-title="{{ expandAllOpen() ? 'Expand every row' : 'Collapse every row' }}"
               data-testid="rr-expand-all">
-        <span class="rr-caret" data-ng-class="{on: !expandAllOpen()}">&#9656;</span>Expand/Collapse All</button>
+        <span class="rr-caret" data-ng-class="{on: !expandAllOpen()}">&#9656;</span>Expand/Collapse</button>
       <span class="rr-count" data-ng-if="isLayout('groups')">{{ runsView.length }} of {{ runs.length }} runs shown</span>
       <span class="rr-count" data-ng-if="isLayout('grid')">{{ deviceGrid.length }} device{{ deviceGrid.length === 1 ? '' : 's' }} in these runs</span>
+    </div>
+
+    <!-- ================= CHARTS (steps over time, and by facet) ==========
+         THE SAME filtered cube as the two table pivots, read a third way.
+         Nothing here selects rows of its own -- the line chart reads the
+         window the time-scale picker above already set, and every pie slice
+         calls the exact facetToggle the chip row above it calls, so clicking
+         a slice and clicking its chip are the same action by construction. -->
+    <div data-ng-if="isLayout('charts')" data-testid="rr-layout-body-charts">
+      <!-- FOCUS. One chart id in $scope.chartFocus takes the whole row; every
+           other card is removed from the DOM (ng-if, not ng-show) so the grid
+           has nothing else to size around it. The bar is its own row so
+           "back to all charts" reads as leaving a mode, not as another chart
+           control. -->
+      <div class="rr-listbar" data-ng-if="hasChartFocus()" data-testid="rr-chart-unfocus-bar">
+        <button class="rr-btn" data-ng-click="toggleChartFocus(chartFocus)"
+                data-testid="rr-chart-unfocus">&larr; All charts</button>
+      </div>
+      <div class="rr-charts" data-ng-class="{'has-focus': hasChartFocus()}">
+        <div class="rr-card trend rr-chart-card" data-ng-class="{'rr-focused': isChartFocused('line')}"
+             data-ng-if="!hasChartFocus() || isChartFocused('line')"
+             data-testid="rr-chart-line">
+          <h4 class="rr-chart-head">
+            <button class="rr-caret rr-chart-min" data-ng-class="{on: !isChartMinimized('line')}"
+                    data-ng-click="toggleChartMin('line')"
+                    data-ng-attr-title="{{ isChartMinimized('line') ? 'Expand this chart' : 'Minimize this chart' }}"
+                    data-testid="rr-chart-min-line">&#9656;</button>
+            Steps over time
+            <span class="rr-chart-sub">{{ lineChart.hourly ? 'by hour' : 'by day' }}</span>
+            <!-- Unicode corner-arrows glyph -- the same "no icon font" rule
+                 the layout tabs' inline SVGs follow, just cheaper to write
+                 for a single stand-in glyph than a fourth <svg>. -->
+            <button class="rr-chart-focus" data-ng-if="!isChartMinimized('line')"
+                    data-ng-class="{on: isChartFocused('line')}"
+                    data-ng-click="toggleChartFocus('line')"
+                    data-ng-attr-title="{{ isChartFocused('line') ? 'Restore all charts' : 'Focus this chart' }}"
+                    data-testid="rr-chart-focus-line">&#10021;</button>
+          </h4>
+          <div data-ng-if="!isChartMinimized('line')">
+            <div class="rr-state" data-ng-if="!lineChart.series.length" data-testid="rr-chart-line-empty">
+              No timed run group in this window.
+            </div>
+            <!-- viewBox is FIXED, not interpolated: `ng-attr-*` cannot
+                 recover the camelCase "viewBox" once the browser's HTML
+                 parser has already lowercased the source attribute to
+                 "ng-attr-viewbox", so a dynamic value here would silently
+                 draw at the SVG default 300x150 instead. R.lineSeries's
+                 width/height default to exactly these numbers and nothing
+                 in this template overrides them.
+
+                 Tick TEXT lives OUTSIDE the svg, as plain positioned divs at
+                 a percentage of the wrapper's own box -- `preserveAspectRatio:
+                 none` scales x and y independently to fill the card, and an
+                 SVG <text> caught in that would stretch into slanted,
+                 squashed letterforms. A <line> gridline doesn't care: it
+                 stays a straight line at any anisotropic scale. -->
+            <div class="rr-linechart-wrap" data-ng-if="lineChart.series.length">
+              <!-- The plot box's height is exactly the svg's own (no extra
+                   padding), so `top: N%` for a y-label lands at the same
+                   fraction-down as the gridline it labels. The x-axis row
+                   below is a SEPARATE box for the same reason, in reverse:
+                   giving it its own height keeps its labels from being
+                   measured against the plot's height instead of its own. -->
+              <div class="rr-linechart-plot">
+                <svg class="rr-linechart"
+                     viewBox="0 0 640 160" preserveAspectRatio="none">
+                  <line data-ng-repeat="t in lineChart.yTicks track by t.y"
+                        x1="30" data-ng-attr-y1="{{ t.y }}" x2="640" data-ng-attr-y2="{{ t.y }}"
+                        class="rr-axis-grid"></line>
+                  <polyline data-ng-repeat="s in lineChart.series track by s.key"
+                            data-ng-attr-points="{{ s.line }}"
+                            data-ng-style="{stroke: s.color}"
+                            fill="none" stroke-width="2"></polyline>
+                </svg>
+                <span class="rr-axis-y-label" data-ng-repeat="t in lineChart.yTicks track by t.y"
+                      data-ng-style="{top: (t.y / lineChart.height * 100) + '%'}">{{ t.label }}</span>
+              </div>
+              <div class="rr-linechart-xaxis">
+                <span class="rr-axis-x-label" data-ng-repeat="t in lineChart.xTicks track by t.x"
+                      data-ng-style="{left: (t.x / lineChart.width * 100) + '%'}">{{ t.label }}</span>
+              </div>
+            </div>
+            <ul class="rr-legend" data-ng-if="lineChart.series.length">
+              <li data-ng-repeat="s in lineChart.series track by s.key">
+                <span class="sw" data-ng-style="{background: s.color}"></span>{{ s.label }}<b>{{ s.total }}</b>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Two grids, not one auto-fit row: WHO ran (tag / run group / device)
+           reads as its own line because those three identify the dispatch,
+           and everything else -- how it went -- is a second line below. A
+           single auto-fit grid only hints at that split through DOM order,
+           which a wide-enough viewport is free to ignore by wrapping all
+           eight into one row anyway. -->
+      <div class="rr-charts rr-charts-top" data-ng-class="{'has-focus': hasChartFocus()}">
+        <div class="rr-card mix rr-chart-card" data-ng-repeat="f in CHART_FACETS_TOP track by f.id"
+             data-ng-class="{'rr-focused': isChartFocused('pie-' + f.id)}"
+             data-ng-if="facetDonuts[f.id] && (!hasChartFocus() || isChartFocused('pie-' + f.id))"
+             data-testid="rr-chart-pie-{{f.id}}">
+          <div class="rr-chart-pie-body">
+            <h4 class="rr-chart-head">
+              <button class="rr-caret rr-chart-min" data-ng-class="{on: !isChartMinimized('pie-' + f.id)}"
+                      data-ng-click="toggleChartMin('pie-' + f.id)"
+                      data-ng-attr-title="{{ isChartMinimized('pie-' + f.id) ? 'Expand this chart' : 'Minimize this chart' }}"
+                      data-testid="rr-chart-min-pie-{{f.id}}">&#9656;</button>
+              {{ f.label }}
+              <button class="rr-chart-focus" data-ng-if="!isChartMinimized('pie-' + f.id)"
+                      data-ng-class="{on: isChartFocused('pie-' + f.id)}"
+                      data-ng-click="toggleChartFocus('pie-' + f.id)"
+                      data-ng-attr-title="{{ isChartFocused('pie-' + f.id) ? 'Restore all charts' : 'Focus this chart' }}"
+                      data-testid="rr-chart-focus-pie-{{f.id}}">&#10021;</button>
+            </h4>
+            <div class="rr-chart-pie-row" data-ng-if="!isChartMinimized('pie-' + f.id)">
+              <div class="rr-donut-wrap">
+                <svg viewBox="0 0 140 140" width="180" height="180" class="rr-pie-svg" data-testid="rr-chart-pie-{{f.id}}-svg">
+                  <path data-ng-repeat="a in facetDonuts[f.id].arcs track by a.label"
+                        data-ng-attr-d="{{ a.d }}"
+                        data-ng-style="{fill: a.color}"
+                        data-ng-class="{on: facetOn(f.id, a.label)}"
+                        data-ng-click="facetToggle(f.id, a.label)"
+                        data-ng-mouseenter="setPieHover(f.id, a.label, a.value)"
+                        data-ng-mouseleave="clearPieHover(f.id)"
+                        title="{{ a.label }} ({{ a.value }}) -- click to filter"
+                        class="rr-pie-slice"
+                        data-testid="rr-chart-pie-{{f.id}}-slice"></path>
+                </svg>
+                <!-- The hover echo. Defaults to nothing -- the hole reads as
+                     empty until you point at a slice, exactly like it always
+                     did, so a chart nobody is hovering looks unchanged. -->
+                <div class="rr-donut-hole-label" data-ng-if="pieHover[f.id]"
+                     data-testid="rr-chart-pie-{{f.id}}-hover">
+                  <span class="dh-n">{{ pieHover[f.id].value }}</span>
+                  <span class="dh-l">{{ pieHover[f.id].label }}</span>
+                </div>
+              </div>
+              <ul class="rr-legend rr-legend-click">
+                <li data-ng-repeat="a in facetDonuts[f.id].arcs track by a.label"
+                    data-ng-click="facetToggle(f.id, a.label)"
+                    data-ng-mouseenter="setPieHover(f.id, a.label, a.value)"
+                    data-ng-mouseleave="clearPieHover(f.id)"
+                    data-ng-class="{on: facetOn(f.id, a.label), hover: pieHover[f.id].label === a.label}"
+                    data-testid="rr-chart-pie-{{f.id}}-legend">
+                  <span class="sw" data-ng-style="{background: a.color}"></span>{{ a.label }}<b>{{ a.value }}</b>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- One pie per facet axis that has a vocabulary to show -- same
+           gate (`vocab[f.id].length`) the filter panel itself uses just
+           above, so a pie never appears for an axis with nothing in it. -->
+      <div class="rr-charts rr-charts-bottom" data-ng-class="{'has-focus': hasChartFocus()}">
+        <div class="rr-card mix rr-chart-card" data-ng-repeat="f in CHART_FACETS_BOTTOM track by f.id"
+             data-ng-class="{'rr-focused': isChartFocused('pie-' + f.id)}"
+             data-ng-if="facetDonuts[f.id] && (!hasChartFocus() || isChartFocused('pie-' + f.id))"
+             data-testid="rr-chart-pie-{{f.id}}">
+          <div class="rr-chart-pie-body">
+            <h4 class="rr-chart-head">
+              <button class="rr-caret rr-chart-min" data-ng-class="{on: !isChartMinimized('pie-' + f.id)}"
+                      data-ng-click="toggleChartMin('pie-' + f.id)"
+                      data-ng-attr-title="{{ isChartMinimized('pie-' + f.id) ? 'Expand this chart' : 'Minimize this chart' }}"
+                      data-testid="rr-chart-min-pie-{{f.id}}">&#9656;</button>
+              {{ f.label }}
+              <button class="rr-chart-focus" data-ng-if="!isChartMinimized('pie-' + f.id)"
+                      data-ng-class="{on: isChartFocused('pie-' + f.id)}"
+                      data-ng-click="toggleChartFocus('pie-' + f.id)"
+                      data-ng-attr-title="{{ isChartFocused('pie-' + f.id) ? 'Restore all charts' : 'Focus this chart' }}"
+                      data-testid="rr-chart-focus-pie-{{f.id}}">&#10021;</button>
+            </h4>
+            <div class="rr-chart-pie-row" data-ng-if="!isChartMinimized('pie-' + f.id)">
+              <div class="rr-donut-wrap">
+                <svg viewBox="0 0 140 140" width="180" height="180" class="rr-pie-svg" data-testid="rr-chart-pie-{{f.id}}-svg">
+                  <path data-ng-repeat="a in facetDonuts[f.id].arcs track by a.label"
+                        data-ng-attr-d="{{ a.d }}"
+                        data-ng-style="{fill: a.color}"
+                        data-ng-class="{on: facetOn(f.id, a.label)}"
+                        data-ng-click="facetToggle(f.id, a.label)"
+                        data-ng-mouseenter="setPieHover(f.id, a.label, a.value)"
+                        data-ng-mouseleave="clearPieHover(f.id)"
+                        title="{{ a.label }} ({{ a.value }}) -- click to filter"
+                        class="rr-pie-slice"
+                        data-testid="rr-chart-pie-{{f.id}}-slice"></path>
+                </svg>
+                <div class="rr-donut-hole-label" data-ng-if="pieHover[f.id]"
+                     data-testid="rr-chart-pie-{{f.id}}-hover">
+                  <span class="dh-n">{{ pieHover[f.id].value }}</span>
+                  <span class="dh-l">{{ pieHover[f.id].label }}</span>
+                </div>
+              </div>
+              <ul class="rr-legend rr-legend-click">
+                <li data-ng-repeat="a in facetDonuts[f.id].arcs track by a.label"
+                    data-ng-click="facetToggle(f.id, a.label)"
+                    data-ng-mouseenter="setPieHover(f.id, a.label, a.value)"
+                    data-ng-mouseleave="clearPieHover(f.id)"
+                    data-ng-class="{on: facetOn(f.id, a.label), hover: pieHover[f.id].label === a.label}"
+                    data-testid="rr-chart-pie-{{f.id}}-legend">
+                  <span class="sw" data-ng-style="{background: a.color}"></span>{{ a.label }}<b>{{ a.value }}</b>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- ================= RUNS (run group -> steps) ================= -->
@@ -881,6 +1321,17 @@
           <span class="rr-caret" data-ng-class="{on: isGroupOpen(g)}">&#9656;</span>
           <span class="run-id">
             <span class="run-name mono">{{ g.name }}</span>
+            <!-- FILTER BY THIS ROW. The name was already a name and an arrow;
+                 the third thing an operator wants from a row they are looking
+                 at is "now show me only this", and until now that meant
+                 scrolling back up to the panel and finding the matching chip
+                 among eighty. Named, not just an icon: a bare funnel beside a
+                 run group and a bare funnel beside a device are the same
+                 picture doing two different things. -->
+            <button class="rr-rowfilter" data-ng-class="{on: facetOn('group', g.name)}"
+                    data-ng-click="facetToggle('group', g.name); $event.stopPropagation()"
+                    title="Show only this run group"
+                    data-testid="rr-run-filter"><svg class="rr-funnel" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" focusable="false"><path d="M1.5 2.5h13L9.5 8.4v4.3l-3 1.8V8.4z" fill="currentColor"></path></svg>Filter Group</button>
             <!-- OPEN RECORD, beside the thing it opens. It used to be a
                  word-and-arrow link pinned to the far right of the row, a
                  screen away from the name it belonged to and in a different
@@ -950,7 +1401,18 @@
           <table class="rr-steps" data-ng-if="stepStatusOf(g) === 'ok' && stepsFor(g).length"
                  data-testid="rr-steps">
             <thead><tr>
-              <th class="c-x"></th>
+              <th class="c-x"><!-- EVERY REPORT AT ONCE. The reports are what the run
+                  actually produced, and reading a run through them one caret
+                  at a time is thirty clicks and thirty scroll positions. It
+                  is a toggle and the tooltip says which way it will go: a
+                  control that only opens leaves thirty panels to shut by
+                  hand. -->
+                <button class="rr-caret step-caret allrep"
+                      data-ng-class="{on: allStepDocsOpen(stepsFor(g))}"
+                      data-ng-click="toggleAllStepDocs(stepsFor(g), $event)"
+                      data-ng-attr-title="{{ allStepDocsOpen(stepsFor(g)) ? 'Hide All Steps Report' : 'Show All Steps Report' }}"
+                      aria-label="Show All Steps Report"
+                      data-testid="rr-steps-showall">&#9656;</button></th>
               <th class="c-dev">Device</th>
               <th class="c-n">Step#</th>
               <th class="c-step">Step name</th>
@@ -1146,6 +1608,10 @@
           <span class="rr-caret" data-ng-class="{on: isDeviceRowOpen(d)}">&#9656;</span>
           <span class="run-id">
             <span class="run-name" data-testid="rr-device-name">{{ d.name }}</span>
+            <button class="rr-rowfilter" data-ng-class="{on: facetOn('device', d.name)}"
+                    data-ng-click="facetToggle('device', d.name); $event.stopPropagation()"
+                    title="Show only this device"
+                    data-testid="rr-device-filter"><svg class="rr-funnel" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" focusable="false"><path d="M1.5 2.5h13L9.5 8.4v4.3l-3 1.8V8.4z" fill="currentColor"></path></svg>Filter Device</button>
             <a class="rr-open" data-ng-if="deviceUrl(d)" data-ng-href="{{ deviceUrl(d) }}"
                data-ng-click="openRecord(deviceUrl(d), $event)"
                title="Open Record" data-testid="rr-device-link">&#8599;</a>
@@ -1222,7 +1688,18 @@
           <table class="rr-steps" data-ng-if="deviceStepState(d) === 'ok' && deviceStepsFor(d).length"
                  data-testid="rr-device-steps">
             <thead><tr>
-              <th class="c-x"></th>
+              <th class="c-x"><!-- EVERY REPORT AT ONCE. The reports are what the run
+                  actually produced, and reading a run through them one caret
+                  at a time is thirty clicks and thirty scroll positions. It
+                  is a toggle and the tooltip says which way it will go: a
+                  control that only opens leaves thirty panels to shut by
+                  hand. -->
+                <button class="rr-caret step-caret allrep"
+                      data-ng-class="{on: allStepDocsOpen(deviceStepsFor(d))}"
+                      data-ng-click="toggleAllStepDocs(deviceStepsFor(d), $event)"
+                      data-ng-attr-title="{{ allStepDocsOpen(deviceStepsFor(d)) ? 'Hide All Steps Report' : 'Show All Steps Report' }}"
+                      aria-label="Show All Steps Report"
+                      data-testid="rr-device-steps-showall">&#9656;</button></th>
               <!-- Where the device sits in the run view. These rows span every
                    run group this device appears in, so the step number alone
                    no longer says which sequence a row belongs to. -->
