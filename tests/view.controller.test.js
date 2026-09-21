@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1033DevCtrl";
+const CTRL_NAME = "ztpRunReport1038DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -589,18 +589,43 @@ describe("layouts", () => {
 });
 
 describe("Charts layout", () => {
-  test("switching to it computes a line series and a donut per non-empty facet", () => {
+  test("switching to it computes a line chart's columns and a donut per non-empty facet", () => {
     const { $scope } = boot({});
     $scope.setLayout("charts");
     expect($scope.isLayout("charts")).toBe(true);
     expect($scope.lineChart).toBeTruthy();
-    expect(Array.isArray($scope.lineChart.series)).toBe(true);
+    expect(Array.isArray($scope.lineChart.columns)).toBe(true);
     expect($scope.facetDonuts.status).toBeTruthy();
     // No axis with an empty vocabulary gets a card -- same gate the filter
     // panel's own chip row uses (`vocab[f.id].length`).
     Object.keys($scope.facetDonuts).forEach((id) => {
       expect(($scope.vocab[id] || []).length).toBeGreaterThan(0);
     });
+  });
+
+  // Regression: `colors` landed as a sibling of `data` in the c3.generate
+  // config instead of inside it, which c3 silently ignores in favour of its
+  // own default palette -- the pie donuts got this right (colors nested
+  // under `data`) but the line chart didn't, so Complete/Running/Queued/
+  // Failed rendered in c3's stock colours instead of this widget's own.
+  test("the line chart's c3 config nests `colors` under `data`, where c3 actually reads it", () => {
+    const { $scope, $timeout } = boot({});
+    const generateCalls = [];
+    const el = document.createElement("div");
+    el.id = $scope.chartDomId("line");
+    document.body.appendChild(el);
+    window.c3 = { generate: (cfg) => { generateCalls.push(cfg); return { destroy: () => {} }; } };
+    try {
+      $scope.setLayout("charts");
+      $timeout.flush();
+      const cfg = generateCalls[generateCalls.length - 1];
+      expect(cfg.data.colors).toBeTruthy();
+      expect(cfg.data.colors.Complete).toBe($scope.lineChart.colors.Complete);
+      expect(cfg.colors).toBeUndefined();
+    } finally {
+      delete window.c3;
+      document.body.removeChild(el);
+    }
   });
 
   test("a chart minimizes, persists to the URL, and reads back on reload", () => {
@@ -624,15 +649,13 @@ describe("Charts layout", () => {
 
   test("a pie slice filters through the exact same call a facet chip makes", () => {
     // Read out of the template, not asserted only at the controller level:
-    // the mistake this guards is the markup wiring a slice to something OTHER
-    // than facetToggle (a local-only "select" that never reaches the shared
-    // filter state), which a controller-only test cannot see.
-    const html = require("fs").readFileSync(
-      require("path").resolve(__dirname, "../widget/view.html"), "utf8");
-    const sliceEl = html.match(/<path[^>]*rr-pie-slice[^>]*>/) ||
-                    html.match(/<path[\s\S]*?class="rr-pie-slice"[\s\S]*?>/);
-    expect(sliceEl).toBeTruthy();
-    expect(sliceEl[0]).toContain('data-ng-click="facetToggle(f.id, a.label)"');
+    // the mistake this guards is the c3 config wiring a slice to something
+    // OTHER than facetToggle (a local-only "select" that never reaches the
+    // shared filter state), which a controller-only test cannot see.
+    const controllerJs = require("fs").readFileSync(
+      require("path").resolve(__dirname, "../widget/view.controller.js"), "utf8");
+    expect(controllerJs).toContain("$scope.facetToggle(facetId, data.id)");
+    expect(controllerJs).toContain("$scope.facetToggle(facetId, id)"); // legend.item.onclick override
     const { $scope } = boot({});
     $scope.facetToggle("status", "Complete");
     expect($scope.facetOn("status", "Complete")).toBe(true);
@@ -2550,10 +2573,10 @@ describe("the export menu adopts the host's own surface colour", () => {
   });
 
   describe("the filter axes are ordered the way an operator narrows", () => {
-    test("tag, run group, status, exception, step time, action type, action, device", () => {
+    test("tag, run group, group/device status, status, exception, step time, action type, action, device", () => {
       const { $scope } = boot({});
       expect($scope.FACETS.map((f) => f.id)).toEqual(
-        ["tag", "group", "status", "exception", "duration", "trigger", "action", "device"]);
+        ["tag", "group", "groupStatus", "deviceStatus", "status", "exception", "duration", "trigger", "action", "device"]);
     });
 
     test("the coarse cut sits above the fine one it contains", () => {

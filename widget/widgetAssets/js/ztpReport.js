@@ -1427,25 +1427,25 @@
   /** Step counts over time, one series per status, for the Charts layout's
    *  line chart.
    *
-   *  Bucketed at the RUN GROUP, not the individual step: a step's own start/
-   *  stop timestamps only exist once its run has been drilled into (they are
-   *  a lazy per-run fetch -- see groupStepRows), so a chart built from them
-   *  would silently omit every run the operator has not clicked open yet.
-   *  Every run row already carries its own `createDate` and its own step
-   *  tally (`steps.complete/failed/running/pending/exceptions`) with neither
-   *  fetch, so the chart attributes a run's steps to the hour or day the run
-   *  itself started -- coarser than a true per-step timestamp, but honest
-   *  about what is actually on screen without them.
+   *  Bucketed on each STEP's own create time (`f.when`, from the `createDate`
+   *  groupby in FACT_AGGREGATES), not the run group's start -- a run that
+   *  dispatches steps over several hours (or one still in flight) used to
+   *  attribute all of them to the single moment the run began, which drew a
+   *  spike where the box actually saw a spread.
    *
    *  `hourly` selects the bucket width: true for the hour-scoped ranges
    *  (24h/48h/72h), false for day-scoped ones and All time -- see
    *  R.isHourlyRange, which the caller uses to decide it from `range`. */
+  // "Exceptions" is deliberately absent: it is the OUTPUT-clean axis
+  // (outputStatus), not a step STATUS (queueStatus) -- see the note on
+  // stepFacts about the two picklists disagreeing on purpose. A step can be
+  // Complete and still carry an exception, so plotting it as a fifth status
+  // would double-count that step against a status line it also belongs to.
   var LINE_SERIES_DEFS = [
     { key: "complete",   label: "Complete",   color: verdictColor("healthy") },
     { key: "running",    label: "Running",    color: verdictColor("running") },
     { key: "pending",    label: "Queued",     color: verdictColor("pending") },
-    { key: "failed",     label: "Failed",     color: verdictColor("failed") },
-    { key: "exceptions", label: "Exceptions", color: "#f0a63a" }
+    { key: "failed",     label: "Failed",     color: verdictColor("failed") }
   ];
   R.LINE_SERIES_DEFS = LINE_SERIES_DEFS;
 
@@ -1458,20 +1458,9 @@
   }
   R.isHourlyRange = isHourlyRange;
 
-  /** A "nice" y-axis ceiling and a 0/half/max tick set for it -- three ticks
-   *  read at a glance, and rounding the ceiling up to the next 1/2/5/10-ish
-   *  step keeps the top gridline from landing on an ugly number like 17. */
-  function niceCeil(v) {
-    if (v <= 5) return Math.max(1, Math.ceil(v));
-    var mag = Math.pow(10, Math.floor(Math.log(v) / Math.LN10));
-    var n = v / mag;
-    var step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
-    return step * mag;
-  }
-
   /** Bucket-key formatter for the x-axis: "3p" for an hourly bucket, "9/18"
-   *  for a daily one -- short enough that six of them fit under a 640-wide
-   *  chart without overlapping. */
+   *  for a daily one -- c3's own category axis draws whichever of these
+   *  labels fit without the widget having to thin them itself. */
   function bucketLabel(t, hourly) {
     var d = new Date(t * 1000);
     if (hourly) {
@@ -1481,71 +1470,92 @@
     return (d.getMonth() + 1) + "/" + d.getDate();
   }
 
-  function lineSeries(groupRows, opts) {
+  /** The full, CONTIGUOUS bucket span the axis is meant to cover -- not just
+   *  the buckets that happen to have data. A fixed range (24h, 7d, ...) spans
+   *  exactly "range ago" through now, zero-filled where nothing happened, so
+   *  a quiet stretch draws as a flat line at 0 rather than skipping straight
+   *  past it and silently compressing the timeline. All Time has no "ago" to
+   *  start from, so it starts at the EARLIEST bucket that actually has a
+   *  count -- an arbitrarily old fixed start would draw years of empty axis
+   *  for a box that has only ever run for a week. */
+  function bucketSpan(bucketSecs, rangeDays, now, earliestData, latestData) {
+    var end = Math.floor(now / bucketSecs) * bucketSecs;
+    var start;
+    if (rangeDays > 0) {
+      start = end - (rangeDays * 86400 - bucketSecs);
+    } else if (earliestData != null) {
+      start = Math.floor(earliestData / bucketSecs) * bucketSecs;
+      end = Math.max(end, Math.floor((latestData || now) / bucketSecs) * bucketSecs);
+    } else {
+      return [];
+    }
+    var keys = [];
+    for (var t = start; t <= end; t += bucketSecs) keys.push(t);
+    return keys;
+  }
+  R.bucketSpan = bucketSpan;
+
+  // Same canonical-status -> series-key mapping R.withFacts uses for the
+  // progress tally (see its comment on why PENDING and the unknown bucket
+  // are handled the way they are) -- kept in one place so the chart and the
+  // KPI tiles can never disagree on what "Running" counts as.
+  function lineSeriesKey(status) {
+    if (status === "Complete") return "complete";
+    if (status === "Fail") return "failed";
+    if (status === "Running") return "running";
+    if (PENDING[status]) return "pending";
+    return null;
+  }
+
+  /** Same zero-filled, per-step bucketing R.lineSeries used to do its own
+   *  SVG math from -- now shaped as c3 wants it: one `categories` label per
+   *  bucket and one `columns` entry per status, c3's own id/name for that
+   *  series column being the series LABEL (c3 keys a line/legend/tooltip by
+   *  the first cell of its column, not by an separate id field). */
+  function lineChartData(facts, opts) {
     opts = opts || {};
-    var w = opts.width || 640, h = opts.height || 160;
-    // Axis space: left for the y-axis's own numbers, bottom for the x-axis's
-    // date/hour labels. Top/right stay tight -- nothing is drawn out there.
-    var padL = 30, padR = 8, padT = 8, padB = 18;
     var hourly = !!opts.hourly;
     var bucketSecs = hourly ? 3600 : 86400;
-    var buckets = {};
-    (groupRows || []).forEach(function (g) {
-      var t = Number(g.createDate) || 0;
+    var now = opts.now || Math.floor(Date.now() / 1000);
+    var raw = {}, earliest = null, latest = null;
+    (facts || []).forEach(function (f) {
+      var t = Number(f.when) || 0;
       if (!t) return;
-      var key = Math.floor(t / bucketSecs) * bucketSecs;
-      var b = buckets[key];
+      var key = lineSeriesKey(f.status);
+      if (!key) return;
+      var t0 = Math.floor(t / bucketSecs) * bucketSecs;
+      if (earliest == null || t0 < earliest) earliest = t0;
+      if (latest == null || t0 > latest) latest = t0;
+      var b = raw[t0];
       if (!b) {
-        b = { t: key };
+        b = { t: t0 };
         LINE_SERIES_DEFS.forEach(function (d) { b[d.key] = 0; });
-        buckets[key] = b;
+        raw[t0] = b;
       }
-      var s = g.steps || {};
-      LINE_SERIES_DEFS.forEach(function (d) { b[d.key] += s[d.key] || 0; });
+      b[key] += f.steps || 0;
     });
-    var keys = Object.keys(buckets).map(Number).sort(function (a, b) { return a - b; });
+    var keys = bucketSpan(bucketSecs, opts.rangeDays || 0, now, earliest, latest);
     if (!keys.length) {
-      return { width: w, height: h, hourly: hourly, buckets: [], series: [], maxValue: 0,
-               xTicks: [], yTicks: [] };
+      return { hourly: hourly, categories: [], columns: [], colors: {}, totals: {} };
     }
-    var rows = keys.map(function (k) { return buckets[k]; });
-    var rawMax = 1;
-    rows.forEach(function (b) {
-      LINE_SERIES_DEFS.forEach(function (d) { rawMax = Math.max(rawMax, b[d.key]); });
+    var rows = keys.map(function (k) {
+      if (raw[k]) return raw[k];
+      var b = { t: k };
+      LINE_SERIES_DEFS.forEach(function (d) { b[d.key] = 0; });
+      return b;
     });
-    var maxValue = niceCeil(rawMax);
-    var n = rows.length;
-    function xAt(i) { return n === 1 ? (padL + w - padR) / 2 : padL + (i * (w - padL - padR)) / (n - 1); }
-    function yAt(v) { return h - padB - (Math.max(0, v) / maxValue) * (h - padT - padB); }
-    var series = LINE_SERIES_DEFS.map(function (d) {
-      var pts = rows.map(function (b, i) {
-        return { x: Math.round(xAt(i) * 10) / 10, y: Math.round(yAt(b[d.key]) * 10) / 10,
-                 value: b[d.key], t: b.t };
-      });
-      return {
-        key: d.key, label: d.label, color: d.color, points: pts,
-        line: pts.map(function (p) { return p.x + "," + p.y; }).join(" "),
-        total: rows.reduce(function (a, b) { return a + b[d.key]; }, 0)
-      };
+    var categories = rows.map(function (b) { return bucketLabel(b.t, hourly); });
+    var columns = LINE_SERIES_DEFS.map(function (d) {
+      return [d.label].concat(rows.map(function (b) { return b[d.key]; }));
     });
-    var bucketPts = rows.map(function (b, i) { return { t: b.t, x: Math.round(xAt(i) * 10) / 10 }; });
-    // At most 8 x-axis labels -- past that they overlap under a 640-wide
-    // chart, so a wide window (90 days) thins itself to every Nth bucket
-    // while always keeping the first and last.
-    var xStep = Math.max(1, Math.ceil(n / 8));
-    var xTicks = bucketPts.filter(function (_, i) { return i % xStep === 0 || i === n - 1; })
-      .map(function (p) { return { x: p.x, label: bucketLabel(p.t, hourly) }; });
-    var yTicks = [0, 0.5, 1].map(function (f) {
-      return { y: Math.round(yAt(maxValue * f) * 10) / 10, label: String(Math.round(maxValue * f)) };
+    var colors = {}, totals = {};
+    LINE_SERIES_DEFS.forEach(function (d) {
+      colors[d.label] = d.color;
+      totals[d.label] = rows.reduce(function (a, b) { return a + b[d.key]; }, 0);
     });
-    return {
-      width: w, height: h, hourly: hourly, maxValue: maxValue,
-      padL: padL, padR: padR, padT: padT, padB: padB,
-      buckets: bucketPts, xTicks: xTicks, yTicks: yTicks,
-      series: series
-    };
+    return { hourly: hourly, categories: categories, columns: columns, colors: colors, totals: totals };
   }
-  R.lineSeries = lineSeries;
+  R.lineChartData = lineChartData;
 
   // A small, stable palette for facets that carry no picklist colour of their
   // own (run group, device, action, trigger, tag) -- statuses keep using
@@ -1557,19 +1567,22 @@
     "#38bdf8", "#e9578c", "#b1ae06", "#5b6673", "#0e12f6"];
   R.FACET_PALETTE = FACET_PALETTE;
 
-  /** A facet's vocabulary (already counted in runs by R.facetVocab) as a
-   *  donut. Status keeps its own picklist colour; everything else cycles the
-   *  neutral palette above. */
-  function facetDonut(axis, vocabRows, opts) {
-    var slices = (vocabRows || []).map(function (v, i) {
-      return {
-        label: v.name, value: v.count,
-        color: axis === "status" ? statusColor(v.name) : FACET_PALETTE[i % FACET_PALETTE.length]
-      };
+  /** A facet's vocabulary (already counted in STEPS by R.chartFacetVocab) as
+   *  a c3 donut's `data.columns` + `data.colors` -- c3 draws its own arcs,
+   *  hole title and legend from this, so this function only has to shape
+   *  the numbers, not the geometry R.facetDonut used to compute by hand.
+   *  Status keeps its own picklist colour; everything else cycles the
+   *  neutral palette above, same as before. */
+  function facetPieData(axis, vocabRows) {
+    var columns = [], colors = {}, total = 0;
+    (vocabRows || []).forEach(function (v, i) {
+      columns.push([v.name, v.count]);
+      colors[v.name] = axis === "status" ? statusColor(v.name) : FACET_PALETTE[i % FACET_PALETTE.length];
+      total += v.count;
     });
-    return donut(slices, opts);
+    return { columns: columns, colors: colors, total: total };
   }
-  R.facetDonut = facetDonut;
+  R.facetPieData = facetPieData;
 
   // ---- filtering ---------------------------------------------------------
   /** Free-text + verdict filter over device rows. The search matches anything
@@ -1746,12 +1759,29 @@
    *  the manager's entire sourceData dump along with it, which is how the
    *  unprojected step collection reached 14 MB and froze the tab. The same
    *  fleet as facts is a few hundred small rows. */
-  function stepFacts(aggRows) {
+  /** `groupStatusIndex`/`deviceStatusIndex` are name -> status lookups built
+   *  from the run-group and device records already fetched for other reasons
+   *  (see runGroupRowsFromAggregate's `status`, and ztpf_devices'
+   *  `connectionStatus`). They ride in here rather than being derived from the
+   *  step aggregate itself because the step cube has no idea what the GROUP or
+   *  the DEVICE it belongs to is currently reading as -- only what the step
+   *  did. */
+  function stepFacts(aggRows, groupStatusIndex, deviceStatusIndex) {
+    var gIdx = groupStatusIndex || {}, dIdx = deviceStatusIndex || {};
     return (aggRows || []).map(function (r) {
+      var grp = facetValue(r && r.grp);
+      var device = facetValue(r && r.device);
       return {
-        group: facetValue(r && r.grp),
-        device: facetValue(r && r.device),
+        group: grp,
+        device: device,
         action: facetValue(r && r.action),
+        // The run group's / device's OWN status, at the moment this window was
+        // read -- distinct from `status` below, which is the STEP's outcome.
+        // A run can be "Complete" while one of its steps still reads "Queued"
+        // (a step the automation staged but never actually dispatched), so
+        // these two axes disagree on purpose.
+        groupStatus: facetValue(gIdx[grp]),
+        deviceStatus: facetValue(dIdx[device]),
         // The TRIGGER KEY -- what KIND of automation the step was, as opposed
         // to which named action it belonged to. One action is a sequence of
         // steps of several kinds, so this is the axis that answers "show me
@@ -1770,7 +1800,10 @@
         // took 40 minutes" and never say whether that was one long one.
         duration: durationBucket(r && r.secs),
         steps: Number(r && r.n) || 0,
-        seconds: (Number(r && r.secs) || 0) * (Number(r && r.n) || 0)
+        seconds: (Number(r && r.secs) || 0) * (Number(r && r.n) || 0),
+        // This step's own create time -- see R.stepTimeSeries, which buckets
+        // on it directly rather than on the run group's start.
+        when: Number(r && r.when) || 0
       };
     }).filter(function (f) { return f.group !== NO_VALUE; });
   }
@@ -1779,7 +1812,8 @@
   // The step-level axes, in the order the filter panel stacks them. Group name
   // and tag are group-level and handled separately -- a run either carries the
   // tag or it does not, there is no "some of its steps do".
-  var STEP_FACETS = ["device", "action", "trigger", "status", "exception", "duration"];
+  var STEP_FACETS = ["device", "action", "trigger", "status", "exception", "duration",
+                     "groupStatus", "deviceStatus"];
   R.STEP_FACETS = STEP_FACETS;
 
   /** Hang each run's own facts off it, plus the distinct values it contains.
@@ -1828,7 +1862,7 @@
    *  chip, and a vocabulary read from the whole box would be full of them. */
   function facetVocab(tree) {
     var out = { group: {}, tag: {}, device: {}, action: {}, trigger: {},
-                status: {}, exception: {}, duration: {} };
+                status: {}, exception: {}, duration: {}, groupStatus: {}, deviceStatus: {} };
     (tree || []).forEach(function (g) {
       out.group[g.name] = (out.group[g.name] || 0) + 1;
       (g.tags || []).forEach(function (t) { out.tag[t] = (out.tag[t] || 0) + 1; });
@@ -1864,7 +1898,7 @@
    *  describes the same slice of the cube the rest of the page does. */
   function chartFacetVocab(tree) {
     var out = { group: {}, tag: {}, device: {}, action: {}, trigger: {},
-                status: {}, exception: {}, duration: {} };
+                status: {}, exception: {}, duration: {}, groupStatus: {}, deviceStatus: {} };
     (tree || []).forEach(function (g) {
       var n = (g.steps && g.steps.total) || 0;
       out.group[g.name] = (out.group[g.name] || 0) + n;
@@ -2093,6 +2127,14 @@
     // that all took precisely the same time, and f.seconds / f.steps
     // recovers that one number rather than blending several.
     var runSeconds = [];
+    // The RUN GROUP's own wall-clock duration, one entry per timed group --
+    // distinct from runSeconds above (a per-STEP clock). A run can take twenty
+    // minutes end to end while every step in it ran in under thirty seconds;
+    // "Run Group Times" answers "how long did the batch take", "Step Run
+    // Times" answers "how long did one step take", and averaging one into the
+    // other would blend two different clocks into a number that answers
+    // neither question.
+    var groupSeconds = [];
     // A run group is DONE when it has reported every step it declared. This
     // reads the two counters the run group record keeps itself -- totalSteps
     // and totalStepsComplete -- rather than asking the step rows, because the
@@ -2107,6 +2149,7 @@
       var dDone = Number(g.complete) || 0;
       if (dTotal > 0 && dDone >= dTotal) runsDone += 1;
       else if (dTotal > 0) runsInProgress += 1;
+      if (g.seconds > 0) groupSeconds.push(g.seconds);
       (g.deviceNames || []).forEach(function (d) { devs[d] = true; });
       (g.factsView || []).forEach(function (f) {
         acts[f.action] = true;
@@ -2131,6 +2174,11 @@
     var avg = timed ? Math.round(timedSecs / timed) : 0;
     var minSecs = runSeconds.length ? Math.min.apply(null, runSeconds) : 0;
     var maxSecs = runSeconds.length ? Math.max.apply(null, runSeconds) : 0;
+    var avgGroupSecs = groupSeconds.length
+      ? Math.round(groupSeconds.reduce(function (a, n) { return a + n; }, 0) / groupSeconds.length)
+      : 0;
+    var minGroupSecs = groupSeconds.length ? Math.min.apply(null, groupSeconds) : 0;
+    var maxGroupSecs = groupSeconds.length ? Math.max.apply(null, groupSeconds) : 0;
     return {
       runs: rows.length,
       runsFailed: rows.filter(function (g) { return g.verdict === "failed"; }).length,
@@ -2161,15 +2209,17 @@
       percent: declared ? Math.round(declaredDone / declared * 100) : 0,
       avgSeconds: avg,
       avgRuntime: humanSeconds(avg),
-      // "Mean" and "Avg" name the same arithmetic mean -- the run-time line
-      // shows both because that is how the operator asked for it -- so they
-      // are computed once and read twice.
-      meanSeconds: avg,
-      meanRuntime: humanSeconds(avg),
       minSeconds: minSecs,
       minRuntime: humanSeconds(minSecs),
       maxSeconds: maxSecs,
-      maxRuntime: humanSeconds(maxSecs)
+      maxRuntime: humanSeconds(maxSecs),
+      // The run GROUP's own wall-clock -- see groupSeconds above.
+      avgGroupSeconds: avgGroupSecs,
+      avgGroupRuntime: humanSeconds(avgGroupSecs),
+      minGroupSeconds: minGroupSecs,
+      minGroupRuntime: humanSeconds(minGroupSecs),
+      maxGroupSeconds: maxGroupSecs,
+      maxGroupRuntime: humanSeconds(maxGroupSecs)
     };
   }
   R.runSummary = runSummary;

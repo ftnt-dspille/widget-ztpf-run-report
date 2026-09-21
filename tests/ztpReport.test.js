@@ -1031,6 +1031,16 @@ describe("the facet model", () => {
     expect(f[0].exception).toBe("(none)");
   });
 
+  it("joins each fact to its run group's and device's OWN status, not the step's", () => {
+    const f = R.stepFacts(
+      [{ grp: "rg-1", device: "FG1", action: "a", status: "Complete", exception: "OK", n: 1 }],
+      { "rg-1": "Complete" },
+      { FG1: "Connected" });
+    expect(f[0].groupStatus).toBe("Complete");
+    expect(f[0].deviceStatus).toBe("Connected");
+    expect(f[0].status).toBe("Complete");
+  });
+
   it("counts every chip in RUNS, so a chip reading 2 selects 2 rows", () => {
     const v = R.facetVocab(build());
     expect(v.device.find((x) => x.name === "FG1").count).toBe(2);
@@ -1381,12 +1391,19 @@ describe("Step Run Times: min/avg/mean/max, from the STEP's own clock, not the r
     expect(s.minSeconds).toBe(100);
     expect(s.maxSeconds).toBe(600);
     expect(s.avgSeconds).toBe(300);        // (100+200+600)/3
-    // Avg and Mean name the same arithmetic mean -- the operator asked for
-    // both labels, so both fields carry the identical computed value.
-    expect(s.meanSeconds).toBe(s.avgSeconds);
     expect(s.minRuntime).toBe(R.humanSeconds(100));
     expect(s.maxRuntime).toBe(R.humanSeconds(600));
-    expect(s.meanRuntime).toBe(s.avgRuntime);
+  });
+
+  test("Run Group Times aggregate the GROUP's own wall-clock, not the step clock", () => {
+    const g1 = R.withFacts({ name: "a", totalSteps: 1, complete: 1, seconds: 120, facts: [] }, []);
+    const g2 = R.withFacts({ name: "b", totalSteps: 1, complete: 1, seconds: 480, facts: [] }, []);
+    const s = R.runSummary([g1, g2]);
+    expect(s.minGroupSeconds).toBe(120);
+    expect(s.maxGroupSeconds).toBe(480);
+    expect(s.avgGroupSeconds).toBe(300);
+    expect(s.minGroupRuntime).toBe(R.humanSeconds(120));
+    expect(s.maxGroupRuntime).toBe(R.humanSeconds(480));
   });
 
   test("an untimed run does not drag min down to zero", () => {
@@ -1427,69 +1444,102 @@ describe("summaryLines are Title Case, and Run Time/Run Groups are no longer amo
   });
 });
 
-describe("R.lineSeries buckets a run's own steps into the hour or day it started", () => {
+describe("R.lineChartData buckets each STEP's own create time into the hour or day it landed", () => {
   const HOUR = 3600, DAY = 86400;
-  // A real epoch, not 0 -- lineSeries treats a falsy createDate as "never
+  // A real epoch, not 0 -- lineChartData treats a falsy `when` as "never
   // reported", which the third test below relies on.
   const BASE = DAY * 20000;
-  function runAt(name, createDate, tally) {
-    var g = { name: name, createDate: createDate, steps: tally };
-    return g;
+  function factAt(when, status, steps) {
+    return { when: when, status: status, steps: steps };
+  }
+  // Columns are keyed by series LABEL (c3's own id for a data column), not
+  // by the internal LINE_SERIES_DEFS key.
+  function col(chart, label) {
+    return chart.columns.find(function (c) { return c[0] === label; });
   }
 
-  test("hourly buckets two runs an hour apart separately", () => {
-    var rows = [
-      runAt("a", BASE,        { complete: 3, failed: 0, running: 0, pending: 0, exceptions: 0 }),
-      runAt("b", BASE + HOUR, { complete: 1, failed: 2, running: 0, pending: 0, exceptions: 0 })
+  test("hourly buckets two steps an hour apart separately", () => {
+    var facts = [
+      factAt(BASE, "Complete", 3),
+      factAt(BASE + HOUR, "Complete", 1),
+      factAt(BASE + HOUR, "Fail", 2)
     ];
-    var chart = R.lineSeries(rows, { hourly: true });
+    var chart = R.lineChartData(facts, { hourly: true, now: BASE + HOUR });
     expect(chart.hourly).toBe(true);
-    expect(chart.buckets.length).toBe(2);
-    var complete = chart.series.find(function (s) { return s.key === "complete"; });
-    var failed = chart.series.find(function (s) { return s.key === "failed"; });
-    expect(complete.total).toBe(4);   // 3 from a + 1 from b
-    expect(failed.total).toBe(2);
+    expect(chart.categories.length).toBe(2);
+    expect(chart.totals.Complete).toBe(4);   // 3 from the first bucket + 1 from the second
+    expect(chart.totals.Failed).toBe(2);
   });
 
-  test("day buckets fold every run in the same day into one point", () => {
-    var rows = [
-      runAt("a", BASE,            { complete: 2, failed: 0, running: 0, pending: 0, exceptions: 0 }),
-      runAt("b", BASE + HOUR * 5, { complete: 3, failed: 0, running: 0, pending: 0, exceptions: 0 }),
-      runAt("c", BASE + DAY,      { complete: 0, failed: 1, running: 0, pending: 0, exceptions: 0 })
+  test("day buckets fold every step in the same day into one point", () => {
+    var facts = [
+      factAt(BASE, "Complete", 2),
+      factAt(BASE + HOUR * 5, "Complete", 3),
+      factAt(BASE + DAY, "Fail", 1)
     ];
-    var chart = R.lineSeries(rows, { hourly: false });
-    expect(chart.buckets.length).toBe(2);
-    var complete = chart.series.find(function (s) { return s.key === "complete"; });
-    expect(complete.points[0].value).toBe(5);   // a + b folded into day 0
+    var chart = R.lineChartData(facts, { hourly: false, now: BASE + DAY });
+    expect(chart.categories.length).toBe(2);
+    expect(col(chart, "Complete")[1]).toBe(5);   // 2 + 3 folded into day 0
   });
 
-  test("a run with no createDate is skipped rather than landing in an epoch-zero bucket", () => {
-    var rows = [runAt("a", 0, { complete: 1, failed: 0, running: 0, pending: 0, exceptions: 0 })];
-    var chart = R.lineSeries(rows, { hourly: false });
-    expect(chart.buckets.length).toBe(0);
-    expect(chart.series).toEqual([]);
+  test("a fact with no `when` is skipped rather than landing in an epoch-zero bucket", () => {
+    var facts = [factAt(0, "Complete", 1)];
+    var chart = R.lineChartData(facts, { hourly: false });
+    expect(chart.categories.length).toBe(0);
+    expect(chart.columns).toEqual([]);
   });
 
-  test("R.isHourlyRange follows the picked time scale, not the run data", () => {
+  test("a status with no series key (e.g. Cancelled) is dropped rather than crashing", () => {
+    var facts = [factAt(BASE, "Cancelled", 5)];
+    var chart = R.lineChartData(facts, { hourly: false, now: BASE });
+    expect(chart.categories.length).toBe(0);
+    expect(chart.columns).toEqual([]);
+  });
+
+  test("R.isHourlyRange follows the picked time scale, not the step data", () => {
     expect(R.isHourlyRange("24h")).toBe(true);
     expect(R.isHourlyRange("72h")).toBe(true);
     expect(R.isHourlyRange("7d")).toBe(false);
     expect(R.isHourlyRange("all")).toBe(false);
   });
+
+  test("a fixed range spans exactly 'range ago' through now, zero-filled where quiet", () => {
+    var facts = [factAt(BASE, "Complete", 4)];
+    // 3 days, daily buckets, "now" two days after the one step -- the axis
+    // must cover all 3 days even though only the first has any data.
+    var chart = R.lineChartData(facts, { hourly: false, rangeDays: 3, now: BASE + DAY * 2 });
+    expect(chart.categories.length).toBe(3);
+    expect(col(chart, "Complete").slice(1)).toEqual([4, 0, 0]);
+  });
+
+  test("All Time starts at the earliest bucket that has data, not an arbitrary fixed window", () => {
+    var facts = [factAt(BASE, "Complete", 1)];
+    var chart = R.lineChartData(facts, { hourly: false, rangeDays: 0, now: BASE + DAY * 5 });
+    expect(chart.categories.length).toBe(6);            // BASE .. BASE+5d inclusive
+  });
+
+  test("exceptions are not a status line -- exception is a separate axis from queueStatus", () => {
+    expect(R.LINE_SERIES_DEFS.map(function (d) { return d.key; })).not.toContain("exceptions");
+  });
+
+  test("colors are keyed by series label, matching the columns' own ids", () => {
+    var chart = R.lineChartData([factAt(BASE, "Complete", 1)], { hourly: false, now: BASE });
+    expect(chart.colors.Complete).toBe(R.LINE_SERIES_DEFS.find((d) => d.key === "complete").color);
+  });
 });
 
-describe("R.facetDonut turns a facet's vocab into slices a pie can draw", () => {
+describe("R.facetPieData turns a facet's vocab into a c3 donut's columns/colors", () => {
   test("status keeps its own picklist colour", () => {
-    var d = R.facetDonut("status", [{ name: "Complete", count: 3 }, { name: "Fail", count: 1 }]);
+    var d = R.facetPieData("status", [{ name: "Complete", count: 3 }, { name: "Fail", count: 1 }]);
     expect(d.total).toBe(4);
-    expect(d.arcs.find(function (a) { return a.label === "Complete"; }).color)
-      .toBe(R.statusColor("Complete"));
+    expect(d.columns).toEqual([["Complete", 3], ["Fail", 1]]);
+    expect(d.colors.Complete).toBe(R.statusColor("Complete"));
   });
 
   test("a non-status facet cycles the neutral palette instead", () => {
-    var d = R.facetDonut("device", [{ name: "FG1", count: 2 }, { name: "FG2", count: 5 }]);
-    expect(d.arcs[0].color).toBe(R.FACET_PALETTE[0]);
-    expect(d.arcs[1].color).toBe(R.FACET_PALETTE[1]);
+    var d = R.facetPieData("device", [{ name: "FG1", count: 2 }, { name: "FG2", count: 5 }]);
+    expect(d.colors.FG1).toBe(R.FACET_PALETTE[0]);
+    expect(d.colors.FG2).toBe(R.FACET_PALETTE[1]);
   });
 });
 

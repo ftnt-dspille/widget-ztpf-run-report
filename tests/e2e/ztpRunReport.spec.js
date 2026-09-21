@@ -367,6 +367,31 @@ test.describe('ztpRunReport', () => {
     await expect(page.getByTestId('rr-layout-body-grid')).toHaveCount(0);
   });
 
+  test('the charts tab lays out pies 3-4-3: who ran, then its status, then how it ran', async ({ page }) => {
+    await mount(page, {});
+    await page.getByTestId('rr-layout-charts').click();
+    await expect(page.getByTestId('rr-layout-body-charts')).toBeVisible();
+
+    const top = page.locator('.rr-charts-top .rr-chart-card');
+    const mid = page.locator('.rr-charts-mid .rr-chart-card');
+    const bottom = page.locator('.rr-charts-bottom .rr-chart-card');
+    // A card only renders when its facet actually has a vocabulary
+    // (facetDonuts[f.id]), so this fixture may not populate every one --
+    // the ORDER and the ROW a present card lands in is what this pins.
+    await expect(top.filter({ hasText: 'Run group' })).toBeVisible();
+    await expect(top.filter({ hasText: 'Device' })).toBeVisible();
+    await expect(mid.filter({ hasText: 'Step status' })).toBeVisible();
+    await expect(mid.filter({ hasText: 'Step exception' })).toBeVisible();
+  });
+
+  test('Run Group Status and Device Status are filter axes, beside Run Group', async ({ page }) => {
+    await mount(page, {});
+    await page.getByTestId('rr-filter-toggle').click();
+    const panel = page.getByTestId('rr-facets');
+    await expect(panel.getByTestId('rr-facet-groupStatus')).toBeVisible();
+    await expect(panel.getByTestId('rr-facet-deviceStatus')).toBeVisible();
+  });
+
   test('a dashboard still pinned to a retired layout renders the runs view', async ({ page }) => {
     // A tile that came back blank after an upgrade reads as data loss.
     await mount(page, { layout: 'console' });
@@ -1385,7 +1410,11 @@ test.describe('ztpRunReport', () => {
     // is unchanged; every step number above it is not.
     await expect(page.getByTestId('rr-fact-steps').locator('.f-n')).toHaveText('2');
     await expect(page.getByTestId('kpi-steps-failed')).toContainText('2');
-    await expect(page.getByTestId('kpi-progress')).toContainText('0%');
+    // Zero steps complete in this narrowed view -- the percent is HIDDEN, not
+    // printed as "0%", since a percent beside a zero count answers a question
+    // nobody asked.
+    await expect(page.getByTestId('kpi-progress').locator('.n')).toHaveText('0');
+    await expect(page.getByTestId('kpi-progress').locator('.p')).toHaveCount(0);
   });
 
   // -------------------------------------------------------------------------

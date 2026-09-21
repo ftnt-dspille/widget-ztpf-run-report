@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1033DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1038DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1033DevCtrl", ztpRunReport1033DevCtrl);
+    .controller("ztpRunReport1038DevCtrl", ztpRunReport1038DevCtrl);
 
-  ztpRunReport1033DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce", "$location"];
+  ztpRunReport1038DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce", "$location"];
 
-  function ztpRunReport1033DevCtrl($scope, config, $http, $window, $timeout, $q, $sce, $location) {
+  function ztpRunReport1038DevCtrl($scope, config, $http, $window, $timeout, $q, $sce, $location) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -96,6 +96,10 @@
       // Switching to the device view needs the step rows its drill-downs are
       // built from. They are cached per run, so this is a no-op once warm.
       if (id === "grid") loadDeviceGridSteps();
+      // Switching TO Charts mounts every chart-card div fresh -- c3 needs a
+      // render pass the moment those bind targets exist, not just on the
+      // next data change (see renderCharts()).
+      if (id === "charts") $timeout(renderCharts, 0, false);
       writeUrlState();
       snapshot();
     };
@@ -144,6 +148,9 @@
       if (!$scope.chartsMinimized[id]) delete $scope.chartsMinimized[id];
       writeChartsMinToUrl();
       snapshot();
+      // Minimizing/expanding adds or removes this card's bind div -- see
+      // renderCharts()'s chartCardVisible gate.
+      $timeout(renderCharts, 0, false);
     };
 
     // ---- Charts layout: focus one chart full-width ------------------------
@@ -186,21 +193,108 @@
       $scope.chartFocus = ($scope.chartFocus === id) ? "" : id;
       writeChartFocusToUrl();
       snapshot();
+      // Focusing swaps which cards' bind divs exist in the DOM at all --
+      // every other chart's div is removed by ng-if, not just resized.
+      $timeout(renderCharts, 0, false);
     };
 
-    // ---- Charts layout: which pie slice is under the pointer ---------------
-    // A hover PREFERENCE, not a filter -- never touches `facet`, never
-    // survives a remount, never goes in the URL. It exists purely so the
-    // donut's own hollow centre can echo the slice's label back at the
-    // reader: hovering a fifteen-way pie and reading the legend by eye
-    // (matching a colour swatch across a gap) is the thing this replaces.
-    $scope.pieHover = {};                // facetId -> {label, value} | undefined
-    $scope.setPieHover = function (facetId, label, value) {
-      $scope.pieHover[facetId] = { label: label, value: value };
-    };
-    $scope.clearPieHover = function (facetId) {
-      delete $scope.pieHover[facetId];
-    };
+    // ---- Charts layout: c3 chart instances ---------------------------------
+    // Point hover (both the line's tooltip and a donut's hole-centre echo),
+    // legend click-to-toggle-visibility, and the y-axis/arc geometry itself
+    // are now c3's own job -- see renderCharts() below. This widget only
+    // hands c3 the DATA (lineChart/facetDonuts, built in applyFilter) and a
+    // bind target; nothing here tracks a hover or a hidden-series map by
+    // hand any more.
+    //
+    // One c3 instance per mount point, keyed the same way the template names
+    // its divs ("line", "pie-<facetId>"). Destroyed and rebuilt (never
+    // patched) on focus/minimize, because those change the CONTAINER's own
+    // size and c3 does not notice a resize it wasn't told about -- see
+    // c3charts' own renderChart for the equivalent "destroy before
+    // re-generate" rule this mirrors.
+    var charts = {};
+    function chartDomId(id) { return "rr-chart-" + id + "-" + $scope.$id; }
+    $scope.chartDomId = chartDomId;
+    function destroyChart(id) {
+      if (!charts[id]) return;
+      try { charts[id].destroy(); } catch (e) { /* already torn down with its DOM */ }
+      delete charts[id];
+    }
+    // c3.js loads from a dynamic <script> tag in view.html (see the comment
+    // there) -- on a fast first paint the aggregate fetch can resolve before
+    // the CDN download finishes, so window.c3 isn't there yet. Retry on a
+    // short timer instead of failing silent, same fix c3charts already
+    // shipped for the identical race (its c3-load-race test documents why).
+    var c3RenderRetries = 0;
+    function renderCharts() {
+      if (!$scope.isLayout("charts") || !$scope.lineChart) return;
+      if (typeof window === "undefined" || !window.c3 || !window.c3.generate) {
+        if (c3RenderRetries++ < 100) { $timeout(renderCharts, 50, false); }
+        return;
+      }
+      c3RenderRetries = 0;
+      renderLineChart();
+      $scope.FACETS.forEach(function (f) {
+        if ($scope.facetDonuts[f.id]) renderPieChart(f.id);
+        else destroyChart("pie-" + f.id);
+      });
+    }
+    function chartCardVisible(id) {
+      // Mirrors the template's own ng-if on a chart-card: focused-elsewhere
+      // or minimized both remove the bind target from the DOM, and c3.generate
+      // against a missing element throws.
+      if ($scope.hasChartFocus() && !$scope.isChartFocused(id)) return false;
+      return !$scope.isChartMinimized(id);
+    }
+    function renderLineChart() {
+      destroyChart("line");
+      if (!chartCardVisible("line") || !$scope.lineChart.columns.length) return;
+      var el = document.getElementById(chartDomId("line"));
+      if (!el) return;
+      charts.line = window.c3.generate({
+        bindto: el,
+        data: {
+          x: "x",
+          columns: [["x"].concat($scope.lineChart.categories)].concat($scope.lineChart.columns),
+          // `colors` is a `data.*` option, not a chart-root one -- c3 silently
+          // falls back to its own default palette if it lands as a sibling of
+          // `data` instead of inside it.
+          colors: $scope.lineChart.colors
+        },
+        axis: { x: { type: "category" }, y: { padding: { bottom: 0 } } },
+        point: { r: 3.5 },
+        legend: { position: "bottom" }
+      });
+    }
+    function renderPieChart(facetId) {
+      var id = "pie-" + facetId;
+      destroyChart(id);
+      var d = $scope.facetDonuts[facetId];
+      if (!chartCardVisible(id) || !d || !d.columns.length) return;
+      var el = document.getElementById(chartDomId(id));
+      if (!el) return;
+      charts[id] = window.c3.generate({
+        bindto: el,
+        data: {
+          columns: d.columns, type: "donut", colors: d.colors,
+          // Native click-to-filter, replacing the hand-drawn arc's own
+          // data-ng-click -- same $scope.facetToggle the filter chips call,
+          // so a slice and its chip are still the same action by
+          // construction. $apply is needed: c3's click handler runs outside
+          // Angular's digest.
+          onclick: function (data) { $scope.$apply(function () { $scope.facetToggle(facetId, data.id); }); }
+        },
+        donut: { title: "Total: " + d.total, label: { format: function (v) { return v; } } },
+        legend: {
+          position: "right",
+          // Overridden rather than left to c3's default (which hides the
+          // clicked slice): a legend click here is a FILTER, the same
+          // action clicking the slice itself performs, not a toggle of
+          // what's drawn.
+          item: { onclick: function (id) { $scope.$apply(function () { $scope.facetToggle(facetId, id); }); } }
+        }
+      });
+    }
 
     // `loading` means THERE IS NOTHING TO SHOW -- it blanks the body. A timed
     // refresh must never set it: the data on screen is still true while the
@@ -236,6 +330,8 @@
     $scope.FACETS = [
       { id: "tag",       label: "Tag",              hint: "Tags on the run groups in this window" },
       { id: "group",     label: "Run group",        hint: "Which dispatches to show" },
+      { id: "groupStatus", label: "Run Group Status", hint: "The run group's own outcome" },
+      { id: "deviceStatus", label: "Device Status",  hint: "The device's own connection status" },
       { id: "status",    label: "Step status",      hint: "How the step ended" },
       { id: "exception", label: "Step exception",   hint: "Whether the step's output was clean" },
       // HOW LONG IT TOOK, bucketed -- see R.DURATIONS for why the edges are
@@ -262,9 +358,10 @@
     // each rendered into its OWN grid so the split is a real row break, not
     // just a DOM-order hint an auto-fit grid is free to ignore.
     $scope.CHART_FACETS_TOP = ["tag", "group", "device"].map(function (id) { return FACET_BY_ID[id]; });
-    $scope.CHART_FACETS_BOTTOM = $scope.FACETS.filter(function (f) {
-      return ["tag", "group", "device"].indexOf(f.id) < 0;
-    });
+    $scope.CHART_FACETS_MID = ["groupStatus", "deviceStatus", "status", "exception"]
+      .map(function (id) { return FACET_BY_ID[id]; });
+    $scope.CHART_FACETS_BOTTOM = ["duration", "trigger", "action"]
+      .map(function (id) { return FACET_BY_ID[id]; });
     function blankFacets() {
       var o = {};
       FACET_IDS.forEach(function (id) { o[id] = {}; });
@@ -514,6 +611,11 @@
       // which is exactly what a bucket needs; the total is still recoverable
       // as clock x count, and R.stepFacts does that.
       { operator: "groupby", field: "stepTimeSeconds", alias: "secs" },
+      // The step's OWN create time, so the "steps over time" chart can bucket
+      // by when each step actually landed instead of when its run group
+      // started -- see R.stepTimeSeries. Grouped, not read off a single
+      // record: the cube has no per-record read, only this aggregate.
+      { operator: "groupby", field: "createDate", alias: "when" },
       { operator: "countdistinct", field: "*", alias: "n" }
     ];
 
@@ -898,7 +1000,14 @@
       // construction, which is the only way the chip counts can be trusted:
       // a vocabulary built from a wider fetch than the list would offer chips
       // that select nothing.
-      $scope.runs = R.attachFacts($scope.groups, R.stepFacts(res.facts));
+      var groupStatusIndex = {};
+      $scope.groups.forEach(function (g) { groupStatusIndex[g.name] = g.status; });
+      var deviceStatusIndex = {};
+      (res.devices || []).forEach(function (d) {
+        if (d && d.name) deviceStatusIndex[d.name] = d.connectionStatus;
+      });
+      $scope.runs = R.attachFacts($scope.groups,
+        R.stepFacts(res.facts, groupStatusIndex, deviceStatusIndex));
       // Name -> uuid, the same trick the device and action arrows use: a step
       // row carries the run group's NAME, never its id.
       $scope.groupIds = {};
@@ -1080,7 +1189,14 @@
       // recomputing off the Charts tab is cheap next to the fetch, and gating
       // it on `isLayout('charts')` would mean the chart flashes empty for one
       // digest every time the tab is switched TO.
-      $scope.lineChart = R.lineSeries($scope.runsView, { hourly: R.isHourlyRange($scope.range) });
+      var chartFacts = [];
+      $scope.runsView.forEach(function (g) {
+        (g.factsView || g.facts || []).forEach(function (f) { chartFacts.push(f); });
+      });
+      $scope.lineChart = R.lineChartData(chartFacts, {
+        hourly: R.isHourlyRange($scope.range),
+        rangeDays: (R.rangeById($scope.range) || {}).days || 0
+      });
       // A pie slice answers "how many STEPS", not "how many run groups
       // contain this value at least once" -- the filter chips' own vocab
       // (`$scope.vocab`) counts the latter on purpose (see facetVocab's
@@ -1093,9 +1209,18 @@
       $scope.FACETS.forEach(function (f) {
         var vocab = chartVocab[f.id] || [];
         if (!vocab.length) return;
-        chartFacets[f.id] = R.facetDonut(f.id, vocab, { cx: 70, cy: 70, r: 60, inner: 36 });
+        chartFacets[f.id] = R.facetPieData(f.id, vocab);
       });
       $scope.facetDonuts = chartFacets;
+      // c3 owns its own DOM once bound to it -- Angular's digest can rebuild
+      // the data above every filter click, but the actual <svg> only redraws
+      // when something explicitly hands it to c3. $timeout(fn, 0, false)
+      // defers past the digest that just wrote lineChart/facetDonuts (and
+      // past ng-if adding/removing chart-card DOM for a tab switch or a
+      // focus/minimize toggle) so renderCharts() always finds real bind
+      // targets, the same race c3charts' own renderChart already guards
+      // against (see its view.controller.js and c3-load-race test).
+      $timeout(renderCharts, 0, false);
       // An open run's step list is narrowed by the same chips, so the rows
       // under a run are the rows you asked for rather than the whole run with
       // them buried in it.
@@ -1850,6 +1975,14 @@
       if (!$scope.facetsShown) return;
       $scope.facetFit = {};
       $timeout(fitFacetRows, 0);
+      // A second pass, one frame later: a short axis (Step status, Step
+      // exception, Step time) has few enough chips that the FIRST pass can
+      // race a webfont swap or a still-settling flex width and measure a
+      // narrower box than the tile ends up at, which is what used to draw a
+      // "+N more" on a row that fits fine once everything has actually laid
+      // out. Re-measuring is free -- fitFacetRows is a no-op when nothing
+      // changed.
+      $timeout(fitFacetRows, 150);
     }
     $scope._fitFacetRows = fitFacetRows;
     $scope._remeasureFacets = remeasureFacets;
@@ -2462,6 +2595,7 @@
       if (timer) $window.clearInterval(timer);
       releaseUrl();
       if ($scope.generatedAt) snapshot();
+      Object.keys(charts).forEach(destroyChart);
     });
 
     // A remount paints the previous page immediately and re-reads behind it;
