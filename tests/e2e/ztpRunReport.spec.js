@@ -1519,6 +1519,9 @@ test.describe('ztpRunReport', () => {
   }
 
   test('Run Automation lists Ok devices and starts the playbook on the picked ones', async ({ page }) => {
+    // Wide, like a full-width dashboard tile: bare `fr` columns spread one
+    // row across the whole width at this size.
+    await page.setViewportSize({ width: 2200, height: 900 });
     await mount(page, {});
     const seen = await routeAutomation(page);
     await page.getByTestId('rr-run-automation').click();
@@ -1529,6 +1532,18 @@ test.describe('ztpRunReport', () => {
       { field: 'status.itemValue', operator: 'eq', value: 'Ok' },
       { field: 'ztpfRunning', operator: 'neq', value: true }
     ]);
+
+    // The checkbox is a square control, not stretched to its grid track, and
+    // the columns sit beside the name rather than spread across the tile.
+    const geo = await panel.getByTestId('rr-auto-device').first().evaluate((row) => {
+      const cb = row.querySelector('input[type=checkbox]').getBoundingClientRect();
+      const r = row.getBoundingClientRect();
+      const ip = row.children[2].getBoundingClientRect();
+      return { w: cb.width, h: cb.height, ipOffset: ip.left - r.left };
+    });
+    expect(geo.w).toBe(geo.h);
+    expect(geo.w).toBeLessThanOrEqual(16);
+    expect(geo.ipOffset).toBeLessThanOrEqual(320);
 
     // Nothing picked, nothing to run.
     await expect(page.getByTestId('rr-auto-run')).toBeDisabled();
