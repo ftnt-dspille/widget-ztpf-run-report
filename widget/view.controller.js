@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1038DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1050DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1038DevCtrl", ztpRunReport1038DevCtrl);
+    .controller("ztpRunReport1050DevCtrl", ztpRunReport1050DevCtrl);
 
-  ztpRunReport1038DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce", "$location"];
+  ztpRunReport1050DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce", "$location"];
 
-  function ztpRunReport1038DevCtrl($scope, config, $http, $window, $timeout, $q, $sce, $location) {
+  function ztpRunReport1050DevCtrl($scope, config, $http, $window, $timeout, $q, $sce, $location) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -59,7 +59,13 @@
       range: "7d",
       // Tags are how this fleet is actually organised (a run carries its wave,
       // a device carries what kind of kit it is), so they are on by default.
-      showTags: true
+      showTags: true,
+      // Run Automation: pick devices, hand them to a Manual playbook. The
+      // playbook is found by NAME at click time, so the same config works on
+      // every box it is imported into (the uuid and route differ per box).
+      showRunAutomation: true,
+      automationPlaybook: "Add Steps to Device from Profile",
+      automationDeviceStatus: "Ok"
     }, config || {});
 
     // TWO FOLDS OF ONE CUBE, not two widgets and not four.
@@ -246,26 +252,106 @@
       if ($scope.hasChartFocus() && !$scope.isChartFocused(id)) return false;
       return !$scope.isChartMinimized(id);
     }
+    /** "bar" (stacked) is the default -- a day's steps are a total that
+     *  breaks down by status, and a stack reads that total at a glance in a
+     *  way four overlapping lines don't. "line" is kept one click away for
+     *  anyone who wants to compare a single status's trend across buckets,
+     *  which a stack makes harder to eyeball. */
+    $scope.chartType = "bar";
+    $scope.toggleChartType = function () {
+      $scope.chartType = $scope.chartType === "bar" ? "line" : "bar";
+      renderLineChart();
+    };
     function renderLineChart() {
       destroyChart("line");
       if (!chartCardVisible("line") || !$scope.lineChart.columns.length) return;
       var el = document.getElementById(chartDomId("line"));
       if (!el) return;
+      var isBar = $scope.chartType === "bar";
       charts.line = window.c3.generate({
         bindto: el,
         data: {
           x: "x",
           columns: [["x"].concat($scope.lineChart.categories)].concat($scope.lineChart.columns),
+          type: isBar ? "bar" : "line",
+          // Stacking is a `groups` entry, not a chart-type option -- without
+          // it a "bar" type still draws four side-by-side bars per bucket.
+          groups: isBar ? [$scope.lineChart.seriesLabels] : [],
           // `colors` is a `data.*` option, not a chart-root one -- c3 silently
           // falls back to its own default palette if it lands as a sibling of
           // `data` instead of inside it.
-          colors: $scope.lineChart.colors
+          colors: $scope.lineChart.colors,
+          // Click-to-filter: narrow the rest of the dashboard to the bucket
+          // that was clicked, the same "click a chart element" convention the
+          // pie slices already use (see renderPieChart's onclick below).
+          // `d.index` is the bucket position, which maps straight onto
+          // lineChart.bucketStarts -- see toggleDateBucket for why the epoch
+          // comes from there and not from re-parsing the display label.
+          // Shift-click turns a single bucket into a RANGE from the first
+          // click -- c3 doesn't pass the native event to onclick, but it
+          // dispatches through d3's own click handler, which leaves
+          // window.d3.event set for the duration of that dispatch, same as
+          // any other d3 click callback would read it.
+          onclick: function (d) {
+            var shift = !!(window.d3 && window.d3.event && window.d3.event.shiftKey);
+            $scope.$apply(function () { toggleDateBucket(d.index, shift); });
+          }
         },
-        axis: { x: { type: "category" }, y: { padding: { bottom: 0 } } },
+        axis: {
+          x: {
+            type: "category",
+            // An hourly window can carry up to 72+ buckets -- one tick per
+            // bucket has no room to draw and c3 wraps/clips each label to a
+            // couple of unreadable characters (see the 72h screenshot this
+            // fixed: "9/18 8p" truncated down to "9/1"). `culling` thins the
+            // ticks c3 actually DRAWS to however many fit; the bucket data
+            // itself is untouched, so hover/click still hit every bucket.
+            tick: { culling: { max: $scope.lineChart.hourly ? 12 : 20 }, multiline: false,
+                    rotate: $scope.lineChart.hourly ? 45 : 0 },
+            height: $scope.lineChart.hourly ? 50 : 30
+          },
+          y: { padding: { bottom: 0 } }
+        },
         point: { r: 3.5 },
         legend: { position: "bottom" }
       });
     }
+    /** Clicking a bucket sets the Time Scale's own Date Range to that
+     *  bucket's day/hour and re-fetches -- the SAME action as picking that
+     *  window in the custom range picker, not a second, graph-local filter
+     *  living beside it. A click used to narrow the chart's own reading in
+     *  place while leaving the Time Scale row showing something else
+     *  entirely, which was two different filters answering for one page.
+     *
+     *  SHIFT-clicking a second bucket turns that single day into a RANGE:
+     *  the first click is the anchor, and every shift-click after it widens
+     *  or narrows the span to run from the anchor through whatever was just
+     *  clicked (in whichever order, so shift-clicking backwards from the
+     *  anchor still works). The anchor is remembered by its epoch bounds,
+     *  not by bucket index -- the click that follows re-fetches under the
+     *  narrowed window, which rebuilds the chart under DIFFERENT buckets
+     *  entirely (a 7-day view of days rescales to a view of hours), so an
+     *  index from the old chart could never be compared against the new
+     *  one. Leaving the range is one click on the "&times; clear" banner or
+     *  another Time Scale chip, same as leaving any other custom pick. */
+    var chartRangeAnchor = null;   // {start, end} of the bucket that opened this range
+    function toggleDateBucket(index, extend) {
+      var starts = $scope.lineChart && $scope.lineChart.bucketStarts;
+      var ends = $scope.lineChart && $scope.lineChart.bucketEnds;
+      if (!starts || starts[index] == null) return;
+      var clickedStart = starts[index], clickedEnd = ends[index];
+      if (extend && chartRangeAnchor) {
+        setCustomRangeFromEpoch(Math.min(chartRangeAnchor.start, clickedStart),
+                                 Math.max(chartRangeAnchor.end, clickedEnd));
+      } else {
+        chartRangeAnchor = { start: clickedStart, end: clickedEnd };
+        setCustomRangeFromEpoch(clickedStart, clickedEnd);
+      }
+      $scope.range = "custom";
+      $scope.customRangeOpen = false;
+      $scope.load({ background: true });
+    }
+    $scope._toggleDateBucket = toggleDateBucket;
     function renderPieChart(facetId) {
       var id = "pie-" + facetId;
       destroyChart(id);
@@ -331,7 +417,7 @@
       { id: "tag",       label: "Tag",              hint: "Tags on the run groups in this window" },
       { id: "group",     label: "Run group",        hint: "Which dispatches to show" },
       { id: "groupStatus", label: "Run Group Status", hint: "The run group's own outcome" },
-      { id: "deviceStatus", label: "Device Status",  hint: "The device's own connection status" },
+      { id: "deviceStatus", label: "Device Status",  hint: "The device record's own status" },
       { id: "status",    label: "Step status",      hint: "How the step ended" },
       { id: "exception", label: "Step exception",   hint: "Whether the step's output was clean" },
       // HOW LONG IT TOOK, bucketed -- see R.DURATIONS for why the edges are
@@ -375,12 +461,115 @@
     // to the first few plus a "+N more", and the axis remembers its own state.
     $scope.facetOpen = {};
     $scope.FACET_PEEK = 8;
+    // Below this many values, an axis never collapses at all -- "+2 more"
+    // behind six short chips saved no room and just added a click for
+    // nothing. Hiding only kicks in once there is a real crowd to trim.
+    $scope.FACET_MIN_TO_HIDE = 6;
     // Axis -> how many chips actually FIT on the first line, measured from the
     // rendered row. FACET_PEEK is only the cap; the real limit is the width of
     // the tile, which no constant can know. See fitFacetRows.
     $scope.facetFit = {};
     $scope.RANGES = R.RANGES;
     $scope.range = R.rangeById($scope.config.range) ? $scope.config.range : "7d";
+
+    // ---- custom date range --------------------------------------------
+    // A fifth, freeform way to set the Time Scale, sitting beside the fixed
+    // chips rather than inside R.RANGES -- its label is built from whatever
+    // dates were picked, which the static chip row (rendered by "track by
+    // r.id") has no way to show. Picking the SAME date for from and to means
+    // "that whole day" -- an operator asking for one day types it once, not
+    // twice -- so the time fields default to 00:00/23:59 and only need
+    // touching to narrow further.
+    $scope.customRange = { fromDate: "", fromTime: "00:00", toDate: "", toTime: "23:59" };
+    $scope.customRangeOpen = false;
+    $scope.toggleCustomRange = function () {
+      $scope.customRangeOpen = !$scope.customRangeOpen;
+    };
+    /** `ng-model` on `input[type=date]` binds a Date object at LOCAL midnight
+     *  of the picked day (Angular's own `input[date]` directive constructs it
+     *  via `new Date(year, month, date)`, not `Date.UTC` -- confirmed live by
+     *  reading the real input's DOM `.value` after typing into it). Two bugs
+     *  found live from getting this wrong: first, string-concatenating the
+     *  Date produced its `toString()` output glued to a time suffix, which
+     *  `new Date()` could not parse, so every custom range silently failed to
+     *  apply. Second, constructing the reverse direction with `Date.UTC`
+     *  instead of local fields landed one calendar day EARLIER in any
+     *  negative-UTC-offset zone -- invisible in a screenshot because the
+     *  native date input renders low-contrast against this widget's dark
+     *  theme, so it read as simply blank rather than wrong. Local getters
+     *  throughout, both ways, is what keeps the picker, the fetch and the
+     *  chart agreeing on which day was actually picked. */
+    function toDateStr(v) {
+      if (!v) return "";
+      if (typeof v === "string") return v;
+      var d = new Date(v);
+      if (isNaN(d.getTime())) return "";
+      function pad(n) { return n < 10 ? "0" + n : "" + n; }
+      return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    }
+    /** The picked window as epoch seconds, or null while incomplete. Reused by
+     *  rangeFilters (the server-side fetch bound), isHourlyRange's custom
+     *  counterpart, and the chart's own bucket span -- one function, so the
+     *  fetch and the chart can never disagree about what "custom" means. */
+    function customRangeBounds() {
+      var c = $scope.customRange;
+      var fromDate = c && toDateStr(c.fromDate);
+      if (!fromDate) return null;
+      var toDate = toDateStr(c.toDate) || fromDate;
+      var start = new Date(fromDate + "T" + (c.fromTime || "00:00") + ":00");
+      var end = new Date(toDate + "T" + (c.toTime || "23:59") + ":59");
+      if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) return null;
+      return { startSec: Math.floor(start.getTime() / 1000), endSec: Math.floor(end.getTime() / 1000) };
+    }
+    $scope._customRangeBounds = customRangeBounds;
+    $scope.isCustomRange = function () { return $scope.range === "custom"; };
+    $scope.customRangeLabel = function () {
+      var c = $scope.customRange;
+      var from = c && toDateStr(c.fromDate);
+      if (!from) return "Custom";
+      var to = toDateStr(c && c.toDate) || from;
+      return from === to ? from : (from + " - " + to);
+    };
+    /** Apply the picked dates as the Time Scale. Re-fetches, exactly as any
+     *  other range change does -- see setRange. */
+    $scope.applyCustomRange = function () {
+      if (!customRangeBounds()) return;
+      $scope.range = "custom";
+      $scope.customRangeOpen = false;
+      $scope.load({ background: true });
+    };
+    /** Leave the custom range entirely -- back to the configured default
+     *  Time Scale, same as the widget's own cold-start range. */
+    $scope.clearChartRange = function () {
+      $scope.range = R.rangeById($scope.config.range) ? $scope.config.range : "7d";
+      chartRangeAnchor = null;
+      $scope.load({ background: true });
+    };
+    /** Set the custom range directly from picked epoch seconds -- what a chart
+     *  bucket click (or a shift-click range) hands in, see toggleDateBucket.
+     *  Formats back into the same fromDate/fromTime fields the picker itself
+     *  edits, so the two stay one representation. */
+    function setCustomRangeFromEpoch(startSec, endSec) {
+      function parts(sec) {
+        var d = new Date(sec * 1000);
+        function pad(n) { return n < 10 ? "0" + n : "" + n; }
+        // A Date object at LOCAL midnight -- the same shape Angular's own
+        // input[type=date] directive puts in the model (see toDateStr's
+        // comment: UTC midnight lands a day early once extracted with local
+        // getters, which read as the field going blank on this dark theme).
+        var date = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+        var time = pad(d.getHours()) + ":" + pad(d.getMinutes());
+        return { date: date, time: time };
+      }
+      var from = parts(startSec);
+      // The bucket's END is exclusive (bucketNext's boundary), so the last
+      // wall-clock second actually IN the bucket is one second earlier --
+      // showing the boundary itself in the "to" field would read as the
+      // window running one hour/day longer than what was clicked.
+      var to = parts(Math.max(startSec, endSec - 1));
+      $scope.customRange = { fromDate: from.date, fromTime: from.time,
+                              toDate: to.date, toTime: to.time };
+    }
     // Bound by ng-repeat, so it must be a STABLE reference -- see view.html.
     $scope.VERDICTS = ["failed", "running", "pending", "healthy"];
     $scope.expanded = {};            // device name -> bool (flat layouts)
@@ -485,7 +674,8 @@
       "stepRows", "stepState", "stepError",
       "deviceGrid", "openDeviceRow", "deviceStepIndex", "layout",
       "openStep", "stepDoc", "stepDocState", "stepDocHtml_", "stepDocRaw",
-      "actionIds", "deviceIds", "lineChart", "facetDonuts", "chartsMinimized", "chartFocus"];
+      "actionIds", "deviceIds", "lineChart", "facetDonuts", "chartsMinimized", "chartFocus",
+      "chartType", "customRange"];
 
     function snapshot() {
       var box = { at: Date.now(), data: {} };
@@ -892,7 +1082,16 @@
      *  DriverException from this endpoint even though createDate is stored as
      *  an epoch float, so sending the number the record carries takes the
      *  whole widget down. Pinned by a test for exactly that reason. */
+    function isoSec(sec) { return new Date(sec * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"); }
     function rangeFilters() {
+      if ($scope.range === "custom") {
+        var b = customRangeBounds();
+        if (!b) return [];
+        return [
+          { field: "createDate", operator: "gte", value: isoSec(b.startSec) },
+          { field: "createDate", operator: "lte", value: isoSec(b.endSec) }
+        ];
+      }
       var from = R.rangeStartISO($scope.range);
       if (!from) return [];
       return [{ field: "createDate", operator: "gte", value: from }];
@@ -1004,7 +1203,11 @@
       $scope.groups.forEach(function (g) { groupStatusIndex[g.name] = g.status; });
       var deviceStatusIndex = {};
       (res.devices || []).forEach(function (d) {
-        if (d && d.name) deviceStatusIndex[d.name] = d.connectionStatus;
+        // The device record's own `status` field (e.g. "Ok") is the fleet's
+        // real health reading -- `connectionStatus` is a raw up/down reachability
+        // flag that reported "up" for devices the fleet itself called Ok, which
+        // read as two disagreeing answers to the same question on one row.
+        if (d && d.name) deviceStatusIndex[d.name] = R.pick(d.status);
       });
       $scope.runs = R.attachFacts($scope.groups,
         R.stepFacts(res.facts, groupStatusIndex, deviceStatusIndex));
@@ -1189,21 +1392,28 @@
       // recomputing off the Charts tab is cheap next to the fetch, and gating
       // it on `isLayout('charts')` would mean the chart flashes empty for one
       // digest every time the tab is switched TO.
+      // The chart reads the same facet/text-filtered runs everything else on
+      // the page does -- a bucket click now narrows the Time Scale itself
+      // (see toggleDateBucket), so there is no separate, wider reading for
+      // the chart to keep around any more.
       var chartFacts = [];
       $scope.runsView.forEach(function (g) {
         (g.factsView || g.facts || []).forEach(function (f) { chartFacts.push(f); });
       });
-      $scope.lineChart = R.lineChartData(chartFacts, {
+      var customBounds = $scope.range === "custom" ? customRangeBounds() : null;
+      $scope.lineChart = R.lineChartData(chartFacts, customBounds ? {
+        hourly: (customBounds.endSec - customBounds.startSec) <= 3 * 86400,
+        rangeStart: customBounds.startSec, rangeEnd: customBounds.endSec
+      } : {
         hourly: R.isHourlyRange($scope.range),
         rangeDays: (R.rangeById($scope.range) || {}).days || 0
       });
-      // A pie slice answers "how many STEPS", not "how many run groups
-      // contain this value at least once" -- the filter chips' own vocab
-      // (`$scope.vocab`) counts the latter on purpose (see facetVocab's
-      // docstring), which is right for a chip but reads as nonsense on a
-      // chart: a run group with one exception among forty clean steps would
-      // put "Exceptions Found" at parity with "OK" on the pie. R.chartFacetVocab
-      // sums actual step counts per axis value instead.
+      // A pie slice answers "how many STEPS", same unit the filter chips'
+      // own vocab (`$scope.vocab`) now counts in too (see facetVocab's
+      // docstring). chartFacetVocab is still its own function because it
+      // reads the FILTERED `runsView` -- a pie describes the selection on
+      // screen, where the chip vocab describes the whole window so a chip
+      // that would select nothing never has to disappear.
       var chartVocab = R.chartFacetVocab($scope.runsView);
       var chartFacets = {};
       $scope.FACETS.forEach(function (f) {
@@ -1302,6 +1512,7 @@
     }
     $scope.facetShown = function (axis) {
       var all = $scope.vocab[axis] || [];
+      if (all.length <= $scope.FACET_MIN_TO_HIDE) return all;
       if ($scope.facetOpen[axis] || $scope.facetCount(axis)) return all;
       // Unmeasured: render the WHOLE vocabulary rather than pre-slicing to
       // FACET_PEEK. `.fc-shut .fc-chips` is `flex-wrap: nowrap; overflow:
@@ -1315,7 +1526,9 @@
       return fit > 0 ? all.slice(0, fit) : all;
     };
     $scope.facetMore = function (axis) {
-      return Math.max(0, ($scope.vocab[axis] || []).length - facetPeek(axis));
+      var all = $scope.vocab[axis] || [];
+      if (all.length <= $scope.FACET_MIN_TO_HIDE) return 0;
+      return Math.max(0, all.length - facetPeek(axis));
     };
     /** "+N more" is offered only while the axis is SHUT.
      *
@@ -1518,7 +1731,9 @@
       // Background, so changing the range never blanks the page.
       $scope.load({ background: true });
     };
-    $scope.rangeLabel = function () { return R.rangeLabel($scope.range); };
+    $scope.rangeLabel = function () {
+      return $scope.range === "custom" ? $scope.customRangeLabel() : R.rangeLabel($scope.range);
+    };
 
     // ---- selection (console layout) ---------------------------------------
     // Selecting by NAME, not by object reference: every rebuild produces new row
@@ -2575,6 +2790,80 @@
       } catch (e) { /* fall through */ }
       return (($window.location || {}).href) || "";
     };
+
+    // ---- Run Automation --------------------------------------------------
+    // Pick devices in the configured status, then fire the configured Manual
+    // playbook on them. The playbook asks for everything else (the automation
+    // profile, whether to run straight away) through its own prompt -- this
+    // panel deliberately does not duplicate that form.
+    $scope.auto = { open: false };
+
+    $scope.openAutomation = function () {
+      $scope.auto = { open: true, loading: true, error: null, done: null,
+                      devices: [], selected: {}, search: "" };
+      var status = $scope.config.automationDeviceStatus || "Ok";
+      $http.post("/api/query/" + DEVICE_MODULE + "?$limit=1000", R.automationDeviceQuery(status))
+        .then(function (resp) {
+          $scope.auto.devices = (resp.data && resp.data["hydra:member"]) || [];
+        }, function (err) {
+          $scope.auto.error = "Could not load " + status + " devices: " + httpMessage(err);
+        })
+        .finally(function () { $scope.auto.loading = false; });
+    };
+
+    $scope.closeAutomation = function () { $scope.auto = { open: false }; };
+
+    $scope.autoVisible = function () {
+      return ($scope.auto.devices || []).filter(function (d) {
+        return R.automationMatches(d, $scope.auto.search);
+      });
+    };
+
+    $scope.autoSelected = function () {
+      return ($scope.auto.devices || []).filter(function (d) { return $scope.auto.selected[d.uuid]; });
+    };
+
+    // Acts on what is VISIBLE: select-all under a search box that ticked the
+    // rows the search hid would run devices nobody was looking at.
+    $scope.autoSelectAll = function (on) {
+      $scope.autoVisible().forEach(function (d) { $scope.auto.selected[d.uuid] = !!on; });
+    };
+
+    $scope.runAutomation = function () {
+      var picked = $scope.autoSelected();
+      var name = $scope.config.automationPlaybook;
+      if (!picked.length || $scope.auto.running) return;
+      $scope.auto.running = true;
+      $scope.auto.error = null;
+      var playbookUuid;
+      $http.post("/api/query/workflows?$limit=5", {
+        logic: "AND",
+        filters: [{ field: "name", operator: "eq", value: name },
+                  { field: "isActive", operator: "eq", value: true }],
+        __selectFields: ["uuid", "name"]
+      }).then(function (resp) {
+        var pb = ((resp.data && resp.data["hydra:member"]) || [])[0];
+        if (!pb) return $q.reject({ message: "Playbook \"" + name + "\" was not found or is not active." });
+        playbookUuid = pb.uuid;
+        return $http.get("/api/3/workflows/" + pb.uuid + "?$relationships=true&$triggerOnly=true");
+      }).then(function (resp) {
+        var route = R.automationRoute(resp.data);
+        if (!route) return $q.reject({ message: "Playbook \"" + name + "\" has no Manual trigger to run it from." });
+        return $http.post("/api/triggers/1/action/" + route, R.automationTriggerBody(playbookUuid, picked));
+      }).then(function () {
+        $scope.auto.done = { count: picked.length, playbook: name };
+        $scope.auto.selected = {};
+      }, function (err) {
+        $scope.auto.error = "Could not start \"" + name + "\": " + httpMessage(err);
+      }).finally(function () { $scope.auto.running = false; });
+    };
+
+    function httpMessage(err) {
+      if (!err) return "unknown error";
+      if (err.message) return err.message;
+      var d = err.data || {};
+      return d["hydra:description"] || d.message || ("HTTP " + (err.status || "error"));
+    }
 
     // ---- init ------------------------------------------------------------
     var timer = null;

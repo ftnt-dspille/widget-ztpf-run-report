@@ -1041,13 +1041,19 @@ describe("the facet model", () => {
     expect(f[0].status).toBe("Complete");
   });
 
-  it("counts every chip in RUNS, so a chip reading 2 selects 2 rows", () => {
+  it("counts every chip in STEPS, matching the pie charts", () => {
+    // FG1: 3 steps (rg-1, Upgrade Firmware) + 2 steps (rg-2, Diff Interfaces) = 5.
+    // FG2: 1 step (rg-1, Diff Interfaces).
     const v = R.facetVocab(build());
-    expect(v.device.find((x) => x.name === "FG1").count).toBe(2);
+    expect(v.device.find((x) => x.name === "FG1").count).toBe(5);
     expect(v.device.find((x) => x.name === "FG2").count).toBe(1);
-    expect(v.action.find((x) => x.name === "Diff Interfaces").count).toBe(2);
+    expect(v.action.find((x) => x.name === "Diff Interfaces").count).toBe(3);
     expect(v.tag.map((t) => t.name).sort()).toEqual(["wave01", "wave02"]);
+    // rg-1 carries 4 steps (3 + 1), rg-2 carries 2 -- group order is still
+    // newest-first by name, not by count.
     expect(v.group.map((g) => g.name)).toEqual(["rg-2", "rg-1"]);
+    expect(v.group.find((g) => g.name === "rg-1").count).toBe(4);
+    expect(v.group.find((g) => g.name === "rg-2").count).toBe(2);
   });
 
   it("ORs within an axis and ANDs across them", () => {
@@ -1446,9 +1452,14 @@ describe("summaryLines are Title Case, and Run Time/Run Groups are no longer amo
 
 describe("R.lineChartData buckets each STEP's own create time into the hour or day it landed", () => {
   const HOUR = 3600, DAY = 86400;
-  // A real epoch, not 0 -- lineChartData treats a falsy `when` as "never
-  // reported", which the third test below relies on.
-  const BASE = DAY * 20000;
+  // LOCAL midnight, not an arbitrary multiple of 86400 -- bucketing now
+  // aligns to the LOCAL calendar day/hour (see bucketStart's comment on why:
+  // a fixed 86400s stride off the raw epoch is UTC-day-aligned, and only
+  // lines up with local midnight when the test runner's own TZ happens to be
+  // UTC). Building BASE from local Date fields keeps `BASE + DAY` landing on
+  // the next local day's bucket regardless of which TZ CI runs in, the same
+  // way Jan 1 avoids ever landing on a DST transition.
+  const BASE = Math.floor(new Date(2020, 0, 1, 0, 0, 0, 0).getTime() / 1000);
   function factAt(when, status, steps) {
     return { when: when, status: status, steps: steps };
   }
@@ -1525,6 +1536,68 @@ describe("R.lineChartData buckets each STEP's own create time into the hour or d
   test("colors are keyed by series label, matching the columns' own ids", () => {
     var chart = R.lineChartData([factAt(BASE, "Complete", 1)], { hourly: false, now: BASE });
     expect(chart.colors.Complete).toBe(R.LINE_SERIES_DEFS.find((d) => d.key === "complete").color);
+  });
+
+  // Regression: a 48h/72h window is hourly buckets across MULTIPLE calendar
+  // days. The old label was just the hour ("3p"), which repeats once a day --
+  // c3's category axis is keyed by that label string, so two distinct
+  // buckets sharing a label collapsed onto one tick and read as a duplicate
+  // status entry in the tooltip. See bucketLabel().
+  test("hourly categories stay unique across a multi-day (48h/72h-style) span", () => {
+    var facts = [
+      factAt(BASE, "Complete", 1),
+      factAt(BASE + DAY, "Complete", 1),      // same hour-of-day, next day
+      factAt(BASE + DAY * 2, "Complete", 1)   // same hour-of-day, day after
+    ];
+    var chart = R.lineChartData(facts, { hourly: true, rangeDays: 3, now: BASE + DAY * 2 });
+    var unique = {};
+    chart.categories.forEach(function (c) { unique[c] = (unique[c] || 0) + 1; });
+    Object.keys(unique).forEach(function (label) {
+      expect(unique[label]).toBe(1);
+    });
+    // And each of the three same-hour buckets keeps its own single count
+    // rather than folding into one collapsed point.
+    expect(col(chart, "Complete").slice(1).filter(function (v) { return v === 1; }).length).toBe(3);
+  });
+
+  test("bucketStarts/bucketEnds carry the epoch second each bucket spans, in categories' order", () => {
+    var facts = [factAt(BASE, "Complete", 1), factAt(BASE + DAY, "Complete", 1)];
+    var chart = R.lineChartData(facts, { hourly: false, rangeDays: 2, now: BASE + DAY });
+    expect(chart.bucketStarts).toEqual([BASE, BASE + DAY]);
+    expect(chart.bucketEnds).toEqual([BASE + DAY, BASE + DAY * 2]);
+  });
+
+  test("rangeStart/rangeEnd (a picked custom date range) span exactly the picked window, zero-filled", () => {
+    var facts = [factAt(BASE + DAY, "Complete", 2)];
+    var chart = R.lineChartData(facts, {
+      hourly: false, rangeStart: BASE, rangeEnd: BASE + DAY * 3
+    });
+    // BASE..BASE+3d inclusive of the day the range ends on, not the data extent.
+    expect(chart.categories.length).toBe(4);
+    expect(col(chart, "Complete")).toEqual(["Complete", 0, 2, 0, 0]);
+  });
+
+  // Regression: the previous bucketing used Math.floor(t / 86400) * 86400,
+  // which is aligned to the UTC day, not the LOCAL one. Outside UTC that
+  // makes every "daily" bucket run some-hour-to-same-hour local instead of
+  // midnight-to-midnight -- found live, where a run entirely on the
+  // afternoon of the 17th (US Central) landed in the bucket labelled the
+  // 16th. bucketStart/bucketNext build the boundary from local Date fields
+  // instead, so this must hold in whatever TZ the assertion runs in.
+  test("a bucket's start is LOCAL midnight (or the local hour), not a UTC-aligned multiple of 86400/3600", () => {
+    var localMidnight = new Date(BASE * 1000);
+    expect(localMidnight.getHours()).toBe(0);
+    expect(localMidnight.getMinutes()).toBe(0);
+    var midAfternoon = BASE + HOUR * 15 + 40 * 60; // same local day, 3:40pm
+    expect(R.bucketStart(midAfternoon, false)).toBe(BASE);
+    var localHourStart = new Date(R.bucketStart(midAfternoon, true) * 1000);
+    expect(localHourStart.getHours()).toBe(15);
+    expect(localHourStart.getMinutes()).toBe(0);
+  });
+
+  test("seriesLabels lists the same labels as the columns, for c3's stacked-bar `groups` option", () => {
+    var chart = R.lineChartData([factAt(BASE, "Complete", 1)], { hourly: false, now: BASE });
+    expect(chart.seriesLabels).toEqual(chart.columns.map(function (c) { return c[0]; }));
   });
 });
 
@@ -1799,5 +1872,56 @@ describe("the step report renders as markdown", () => {
 
   test("ampersands and quotes survive as themselves", () => {
     expect(R.renderMarkdown('a & b "c"')).toBe('<p>a &amp; b &quot;c&quot;</p>');
+  });
+});
+
+describe("Run Automation helpers", () => {
+  test("device query: configured status, not mid-run, projected, sorted", () => {
+    const q = R.automationDeviceQuery("Ok");
+    expect(q.logic).toBe("AND"); // without it SOAR silently drops the filters
+    expect(q.filters).toEqual([
+      { field: "status.itemValue", operator: "eq", value: "Ok" },
+      { field: "ztpfRunning", operator: "neq", value: true }
+    ]);
+    expect(q.__selectFields).toEqual(expect.arrayContaining(["uuid", "name", "managementIP"]));
+    expect(q.sort).toEqual([{ field: "name", direction: "ASC" }]);
+    expect(R.automationDeviceQuery().filters[0].value).toBe("Ok");
+  });
+
+  test("route comes from the trigger step, not the playbook uuid", () => {
+    const wf = {
+      triggerStep: "/api/3/workflow_steps/t1",
+      steps: [
+        { uuid: "other", arguments: { route: "wrong-route" } },
+        { uuid: "t1", arguments: { route: "15329e8f-route" } }
+      ]
+    };
+    expect(R.automationRoute(wf)).toBe("15329e8f-route");
+    // $triggerOnly may hand back just the one step, without triggerStep
+    expect(R.automationRoute({ steps: [{ uuid: "x", arguments: { route: "r" } }] })).toBe("r");
+    expect(R.automationRoute({ steps: [{ uuid: "x", arguments: {} }] })).toBeNull();
+    expect(R.automationRoute(null)).toBeNull();
+  });
+
+  test("trigger body is what the Execute menu posts", () => {
+    const body = R.automationTriggerBody("pb-1", [
+      { "@id": "/api/3/ztpf_devices/a", uuid: "a" },
+      { uuid: "b" }
+    ]);
+    expect(body).toEqual({
+      __resource: "ztpf_devices",
+      __uuid: "pb-1",
+      records: ["/api/3/ztpf_devices/a", "/api/3/ztpf_devices/b"]
+    });
+  });
+
+  test("search matches name, IP, platform or firmware, case-insensitively", () => {
+    const d = { name: "FG-Branch-7", managementIP: "10.1.2.3", platform: "FortiGate-VM64", firmware: "7.6.7" };
+    expect(R.automationMatches(d, "")).toBe(true);
+    expect(R.automationMatches(d, "branch")).toBe(true);
+    expect(R.automationMatches(d, "10.1.2")).toBe(true);
+    expect(R.automationMatches(d, "vm64")).toBe(true);
+    expect(R.automationMatches(d, "7.6.7")).toBe(true);
+    expect(R.automationMatches(d, "fortiswitch")).toBe(false);
   });
 });

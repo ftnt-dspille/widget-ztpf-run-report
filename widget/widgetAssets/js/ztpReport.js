@@ -1458,17 +1458,56 @@
   }
   R.isHourlyRange = isHourlyRange;
 
-  /** Bucket-key formatter for the x-axis: "3p" for an hourly bucket, "9/18"
-   *  for a daily one -- c3's own category axis draws whichever of these
-   *  labels fit without the widget having to thin them itself. */
+  /** Bucket-key formatter for the x-axis: "9/18 3p" for an hourly bucket,
+   *  "9/18" for a daily one -- c3's own category axis draws whichever of
+   *  these labels fit without the widget having to thin them itself.
+   *
+   *  The hourly label ALWAYS carries the date, not just the hour. A 48h/72h
+   *  window spans more than one calendar day, so "3p" alone repeats once a
+   *  day -- c3's category axis is keyed by the label string, so two distinct
+   *  buckets sharing a label collapse onto one tick and their tooltips read
+   *  as duplicate entries for the same status. Carrying the date makes every
+   *  label unique across the whole span, which is what the axis and the
+   *  tooltip both actually need. */
   function bucketLabel(t, hourly) {
     var d = new Date(t * 1000);
+    var day = (d.getMonth() + 1) + "/" + d.getDate();
     if (hourly) {
       var h24 = d.getHours(), h12 = h24 % 12 || 12;
-      return h12 + (h24 < 12 ? "a" : "p");
+      return day + " " + h12 + (h24 < 12 ? "a" : "p");
     }
-    return (d.getMonth() + 1) + "/" + d.getDate();
+    return day;
   }
+
+  /** The epoch second a bucket containing `t` STARTS at, aligned to the
+   *  browser's own LOCAL calendar day/hour -- never to a fixed 86400/3600s
+   *  stride off the raw epoch. `Math.floor(t / 86400) * 86400` looks like an
+   *  obvious "start of day", but it is the start of the UTC day, and epoch
+   *  day boundaries only line up with LOCAL midnight in UTC itself. In any
+   *  other zone (US Central, UTC-5, found this live) a "daily" bucket ran
+   *  7pm-to-7pm local instead of midnight-to-midnight -- a run dispatched at
+   *  3:40pm on the 17th landed in the bucket labelled "9/16", because that
+   *  bucket's fixed-width span covered 7pm on the 16th through 7pm on the
+   *  17th. Building the boundary from the LOCAL Date fields instead makes it
+   *  agree with what a person actually calls "today". */
+  function bucketStart(t, hourly) {
+    var d = new Date(t * 1000);
+    if (hourly) d.setMinutes(0, 0, 0); else d.setHours(0, 0, 0, 0);
+    return Math.floor(d.getTime() / 1000);
+  }
+  R.bucketStart = bucketStart;
+
+  /** The next bucket boundary after `startSec`, stepping by CALENDAR unit
+   *  (next hour / next day) rather than a fixed 3600/86400 -- a fixed stride
+   *  drifts across a DST change (a local "day" is 23 or 25 hours twice a
+   *  year), and `setHours`/`setDate` land on the right wall-clock instant on
+   *  either side of one. */
+  function bucketNext(startSec, hourly) {
+    var d = new Date(startSec * 1000);
+    if (hourly) d.setHours(d.getHours() + 1); else d.setDate(d.getDate() + 1);
+    return Math.floor(d.getTime() / 1000);
+  }
+  R.bucketNext = bucketNext;
 
   /** The full, CONTIGUOUS bucket span the axis is meant to cover -- not just
    *  the buckets that happen to have data. A fixed range (24h, 7d, ...) spans
@@ -1478,19 +1517,30 @@
    *  start from, so it starts at the EARLIEST bucket that actually has a
    *  count -- an arbitrarily old fixed start would draw years of empty axis
    *  for a box that has only ever run for a week. */
-  function bucketSpan(bucketSecs, rangeDays, now, earliestData, latestData) {
-    var end = Math.floor(now / bucketSecs) * bucketSecs;
+  function bucketSpan(hourly, rangeDays, now, earliestData, latestData, customStart, customEnd) {
+    var end = bucketStart(now, hourly);
     var start;
-    if (rangeDays > 0) {
-      start = end - (rangeDays * 86400 - bucketSecs);
+    // A CUSTOM date range is a fixed window the operator picked, not a
+    // relative "N days ago" nor the data's own extent -- it has to span
+    // exactly what was asked for, zero-filled the same way a preset range is,
+    // so a quiet stretch inside the picked window still draws as a flat line
+    // rather than vanishing from the axis.
+    if (customStart != null && customEnd != null) {
+      start = bucketStart(customStart, hourly);
+      end = bucketStart(customEnd, hourly);
+    } else if (rangeDays > 0) {
+      var d = new Date(end * 1000);
+      if (hourly) d.setHours(d.getHours() - (rangeDays * 24 - 1));
+      else d.setDate(d.getDate() - (rangeDays - 1));
+      start = Math.floor(d.getTime() / 1000);
     } else if (earliestData != null) {
-      start = Math.floor(earliestData / bucketSecs) * bucketSecs;
-      end = Math.max(end, Math.floor((latestData || now) / bucketSecs) * bucketSecs);
+      start = bucketStart(earliestData, hourly);
+      end = Math.max(end, bucketStart(latestData || now, hourly));
     } else {
       return [];
     }
     var keys = [];
-    for (var t = start; t <= end; t += bucketSecs) keys.push(t);
+    for (var t = start; t <= end; t = bucketNext(t, hourly)) keys.push(t);
     return keys;
   }
   R.bucketSpan = bucketSpan;
@@ -1515,7 +1565,6 @@
   function lineChartData(facts, opts) {
     opts = opts || {};
     var hourly = !!opts.hourly;
-    var bucketSecs = hourly ? 3600 : 86400;
     var now = opts.now || Math.floor(Date.now() / 1000);
     var raw = {}, earliest = null, latest = null;
     (facts || []).forEach(function (f) {
@@ -1523,7 +1572,7 @@
       if (!t) return;
       var key = lineSeriesKey(f.status);
       if (!key) return;
-      var t0 = Math.floor(t / bucketSecs) * bucketSecs;
+      var t0 = bucketStart(t, hourly);
       if (earliest == null || t0 < earliest) earliest = t0;
       if (latest == null || t0 > latest) latest = t0;
       var b = raw[t0];
@@ -1534,9 +1583,11 @@
       }
       b[key] += f.steps || 0;
     });
-    var keys = bucketSpan(bucketSecs, opts.rangeDays || 0, now, earliest, latest);
+    var keys = bucketSpan(hourly, opts.rangeDays || 0, now, earliest, latest,
+                          opts.rangeStart, opts.rangeEnd);
     if (!keys.length) {
-      return { hourly: hourly, categories: [], columns: [], colors: {}, totals: {} };
+      return { hourly: hourly, categories: [], columns: [], colors: {}, totals: {},
+               bucketStarts: [], bucketEnds: [], seriesLabels: [] };
     }
     var rows = keys.map(function (k) {
       if (raw[k]) return raw[k];
@@ -1553,7 +1604,21 @@
       colors[d.label] = d.color;
       totals[d.label] = rows.reduce(function (a, b) { return a + b[d.key]; }, 0);
     });
-    return { hourly: hourly, categories: categories, columns: columns, colors: colors, totals: totals };
+    // The epoch second each bucket STARTS (and ends) at, same order as
+    // categories/columns. Click-to-filter needs this: the display label
+    // ("9/18 3p") is lossy and does not roundtrip to an exact epoch (it drops
+    // the year, and a label alone can't recover which side of a DST change a
+    // bucket falls on), so a click handler reads the bucket's span straight
+    // from here instead of re-parsing what's on screen. `bucketEnds` is its
+    // own array rather than "start + a fixed width": a calendar day is 23 or
+    // 25 hours on a DST change, so the width isn't fixed either.
+    var bucketStarts = rows.map(function (b) { return b.t; });
+    var bucketEnds = bucketStarts.map(function (t) { return bucketNext(t, hourly); });
+    return {
+      hourly: hourly, categories: categories, columns: columns, colors: colors,
+      totals: totals, bucketStarts: bucketStarts, bucketEnds: bucketEnds,
+      seriesLabels: LINE_SERIES_DEFS.map(function (d) { return d.label; })
+    };
   }
   R.lineChartData = lineChartData;
 
@@ -1849,13 +1914,12 @@
   }
   R.attachFacts = attachFacts;
 
-  /** The chips to offer, counted in RUNS.
-   *
-   *  Counted in runs and not in steps on purpose: the chips sit above a list of
-   *  runs, so a chip reading 12 has to select 12 rows. A step count there would
-   *  read "Upgrade Firmware (96)" above a filter that yields four runs, which
-   *  is the same class of self-contradicting number the device/step success
-   *  rates used to disagree over.
+  /** The chips to offer, counted in STEPS -- the same unit the pie charts
+   *  already use. A run-counted chip and a step-counted pie reading the same
+   *  window used to disagree on purpose ("Upgrade Firmware (4)" above a pie
+   *  slice reading 96), which read as the two disagreeing about the fleet
+   *  rather than answering two different questions on purpose. Steps
+   *  everywhere is the one reading an operator does not have to reconcile.
    *
    *  Everything here is derived from the run groups IN THE CURRENT TIME SCALE
    *  and nothing else. A chip that selects nothing is worse than an absent
@@ -1864,11 +1928,13 @@
     var out = { group: {}, tag: {}, device: {}, action: {}, trigger: {},
                 status: {}, exception: {}, duration: {}, groupStatus: {}, deviceStatus: {} };
     (tree || []).forEach(function (g) {
-      out.group[g.name] = (out.group[g.name] || 0) + 1;
-      (g.tags || []).forEach(function (t) { out.tag[t] = (out.tag[t] || 0) + 1; });
-      STEP_FACETS.forEach(function (axis) {
-        (g[axis + "s"] || []).forEach(function (v) {
-          out[axis][v] = (out[axis][v] || 0) + 1;
+      var mine = g.facts || [];
+      var n = mine.reduce(function (a, f) { return a + f.steps; }, 0);
+      out.group[g.name] = (out.group[g.name] || 0) + n;
+      (g.tags || []).forEach(function (t) { out.tag[t] = (out.tag[t] || 0) + n; });
+      mine.forEach(function (f) {
+        STEP_FACETS.forEach(function (axis) {
+          out[axis][f[axis]] = (out[axis][f[axis]] || 0) + f.steps;
         });
       });
     });
@@ -3213,6 +3279,65 @@
     return out.join("");
   }
   R.renderMarkdown = renderMarkdown;
+
+  // ---- Run Automation --------------------------------------------------
+  // The button hands a set of devices to a record-context (Manual) playbook
+  // -- by default "Add Steps to Device from Profile", which then asks for the
+  // automation profile itself. The widget only chooses the devices.
+  var AUTO_DEVICE_FIELDS = ["uuid", "name", "managementIP", "platform", "firmware", "ztpfRunning"];
+
+  // Devices in `status` (default "Ok") that are not mid-run. The second
+  // filter mirrors the playbook's own display condition (ztpfRunning neq
+  // true): offering a device the Execute menu would hide is offering a run
+  // the playbook was written to refuse.
+  function automationDeviceQuery(status) {
+    return {
+      logic: "AND",
+      filters: [
+        { field: "status.itemValue", operator: "eq", value: status || "Ok" },
+        { field: "ztpfRunning", operator: "neq", value: true }
+      ],
+      __selectFields: AUTO_DEVICE_FIELDS.slice(),
+      sort: [{ field: "name", direction: "ASC" }]
+    };
+  }
+
+  // The action endpoint is keyed by the trigger step's ROUTE, not the
+  // playbook uuid (a uuid there is a 404). `$triggerOnly=true` returns just
+  // that step; prefer the one `triggerStep` names, fall back to any step
+  // carrying a route.
+  function automationRoute(workflow) {
+    var steps = (workflow && workflow.steps) || [];
+    var trig = String((workflow && workflow.triggerStep) || "").split("/").pop();
+    var hit = steps.filter(function (s) { return s && s.uuid === trig; })[0] ||
+      steps.filter(function (s) { return s && s.arguments && s.arguments.route; })[0];
+    return (hit && hit.arguments && hit.arguments.route) || null;
+  }
+
+  // Exactly the body the platform's own Execute menu posts
+  // (playbookService.triggerPlaybookAction → ACTION_TRIGGER + route).
+  function automationTriggerBody(playbookUuid, devices) {
+    return {
+      __resource: "ztpf_devices",
+      __uuid: playbookUuid,
+      records: (devices || []).map(function (d) {
+        return d["@id"] || ("/api/3/ztpf_devices/" + d.uuid);
+      })
+    };
+  }
+
+  function automationMatches(device, text) {
+    var q = String(text || "").trim().toLowerCase();
+    if (!q) return true;
+    return ["name", "managementIP", "platform", "firmware"].some(function (k) {
+      return String((device && device[k]) || "").toLowerCase().indexOf(q) !== -1;
+    });
+  }
+
+  R.automationDeviceQuery = automationDeviceQuery;
+  R.automationRoute = automationRoute;
+  R.automationTriggerBody = automationTriggerBody;
+  R.automationMatches = automationMatches;
 
   if (typeof module !== "undefined" && module.exports) module.exports = R;
   root.ztpReport = R;

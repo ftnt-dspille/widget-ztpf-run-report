@@ -1485,4 +1485,78 @@ test.describe('ztpRunReport', () => {
       { field: 'ztpfRunGroups.name', operator: 'in' });
     expect(stepBodies[0].__selectFields).toBeUndefined();
   });
+
+  // -------------------------------------------------------------------------
+  // RUN AUTOMATION. Pick devices, hand them to a Manual playbook -- which then
+  // asks for the automation profile through its own prompt.
+  // -------------------------------------------------------------------------
+  async function routeAutomation(page) {
+    const json = (body) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    const seen = { deviceQuery: null, triggers: [] };
+    const OK = [
+      { '@id': '/api/3/ztpf_devices/u-a', uuid: 'u-a', name: 'FGT-EDGE-1', managementIP: '198.51.100.11', platform: 'FortiGate-VM64', firmware: '7.6.7' },
+      { '@id': '/api/3/ztpf_devices/u-b', uuid: 'u-b', name: 'FGT-EDGE-2', managementIP: '198.51.100.12', platform: 'FortiGate-VM64', firmware: '7.6.7' },
+      { '@id': '/api/3/ztpf_devices/u-c', uuid: 'u-c', name: 'FGT-CORE-1', managementIP: '198.51.100.21', platform: 'FortiGate-200F', firmware: '7.4.9' }
+    ];
+    // Registered AFTER mount, so it wins for the automation read; every other
+    // device read falls through to the fleet fixture.
+    await page.route('**/api/query/ztpf_devices**', (r) => {
+      const b = r.request().postDataJSON() || {};
+      if (!(b.filters || []).some((f) => f.field === 'ztpfRunning')) return r.fallback();
+      seen.deviceQuery = b;
+      return r.fulfill(json({ 'hydra:member': OK, 'hydra:totalItems': OK.length }));
+    });
+    await page.route('**/api/query/workflows**', (r) => r.fulfill(json({
+      'hydra:member': [{ uuid: 'pb-uuid', name: 'Add Steps to Device from Profile' }] })));
+    await page.route('**/api/3/workflows/pb-uuid**', (r) => r.fulfill(json({
+      triggerStep: '/api/3/workflow_steps/t1',
+      steps: [{ uuid: 't1', arguments: { route: 'route-xyz' } }] })));
+    await page.route('**/api/triggers/1/action/**', (r) => {
+      seen.triggers.push({ url: r.request().url(), body: r.request().postDataJSON() });
+      return r.fulfill(json({ task_id: 'task-1' }));
+    });
+    return seen;
+  }
+
+  test('Run Automation lists Ok devices and starts the playbook on the picked ones', async ({ page }) => {
+    await mount(page, {});
+    const seen = await routeAutomation(page);
+    await page.getByTestId('rr-run-automation').click();
+    const panel = page.getByTestId('rr-auto-panel');
+    await expect(panel).toBeVisible();
+    await expect(panel.getByTestId('rr-auto-device')).toHaveCount(3);
+    expect(seen.deviceQuery.filters).toEqual([
+      { field: 'status.itemValue', operator: 'eq', value: 'Ok' },
+      { field: 'ztpfRunning', operator: 'neq', value: true }
+    ]);
+
+    // Nothing picked, nothing to run.
+    await expect(page.getByTestId('rr-auto-run')).toBeDisabled();
+
+    // Search narrows, and All ticks only what the search shows.
+    await page.getByTestId('rr-auto-search').fill('edge');
+    await expect(panel.getByTestId('rr-auto-device')).toHaveCount(2);
+    await page.getByTestId('rr-auto-all').click();
+    await expect(page.getByTestId('rr-auto-count')).toHaveText('2 of 3 selected');
+    await expect(page.getByTestId('rr-auto-run')).toHaveText('Run on 2');
+
+    await page.getByTestId('rr-auto-run').click();
+    await expect(page.getByTestId('rr-auto-done')).toContainText('on 2 devices');
+    await expect(page.getByTestId('rr-auto-done')).toContainText('ask for the automation profile');
+    expect(seen.triggers).toHaveLength(1);
+    expect(seen.triggers[0].url).toMatch(/\/api\/triggers\/1\/action\/route-xyz$/);
+    expect(seen.triggers[0].body).toEqual({
+      __resource: 'ztpf_devices', __uuid: 'pb-uuid',
+      records: ['/api/3/ztpf_devices/u-a', '/api/3/ztpf_devices/u-b']
+    });
+
+    await page.getByTestId('rr-auto-cancel').click();
+    await expect(panel).toHaveCount(0);
+  });
+
+  test('Run Automation can be turned off in the config', async ({ page }) => {
+    await mount(page, { showRunAutomation: false });
+    await expect(page.getByTestId('rr-refresh')).toBeVisible();
+    await expect(page.getByTestId('rr-run-automation')).toHaveCount(0);
+  });
 });

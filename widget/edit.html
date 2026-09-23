@@ -149,6 +149,29 @@
       </div>
     </div>
 
+    <div class="form-group">
+      <div class="checkbox">
+        <label for="rr-cfg-auto">
+          <input id="rr-cfg-auto" type="checkbox" data-ng-model="config.showRunAutomation"
+                 data-testid="cfg-run-automation">
+          Show the Run Automation button
+        </label>
+      </div>
+      <div data-ng-if="config.showRunAutomation">
+        <label for="rr-cfg-auto-pb" class="control-label">Playbook to run</label>
+        <input id="rr-cfg-auto-pb" name="automationPlaybook" type="text" class="form-control"
+               data-ng-model="config.automationPlaybook" data-testid="cfg-auto-playbook">
+        <small class="help-block">
+          Name of an active Manual playbook on ZTPF Devices. It is looked up by
+          name when the button is used, and receives the selected devices as
+          its records.
+        </small>
+        <label for="rr-cfg-auto-status" class="control-label">Offer devices in status</label>
+        <input id="rr-cfg-auto-status" name="automationDeviceStatus" type="text" class="form-control"
+               data-ng-model="config.automationDeviceStatus" data-testid="cfg-auto-status">
+      </div>
+    </div>
+
   </div>
 
   <div class="modal-footer">

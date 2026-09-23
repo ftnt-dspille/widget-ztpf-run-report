@@ -8,14 +8,14 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("editZtpRunReport1038DevCtrl", editZtpRunReport1038DevCtrl);
+    .controller("editZtpRunReport1050DevCtrl", editZtpRunReport1050DevCtrl);
 
   // `config` is the SAVED config, injected -- not handed over on $scope. Without
   // it the editor shows stale defaults every time it reopens and closes the
   // modal with a fresh object, silently discarding the user's saved choices.
-  editZtpRunReport1038DevCtrl.$inject = ["$scope", "$uibModalInstance", "config"];
+  editZtpRunReport1050DevCtrl.$inject = ["$scope", "$uibModalInstance", "config"];
 
-  function editZtpRunReport1038DevCtrl($scope, $uibModalInstance, config) {
+  function editZtpRunReport1050DevCtrl($scope, $uibModalInstance, config) {
     var defaults = {
       title: "ZTP Run Report",
       scope: "latest",
@@ -30,7 +30,10 @@
       autoExpandGroups: 1,
       prefetchDevices: 4,
       range: "7d",
-      showTags: true
+      showTags: true,
+      showRunAutomation: true,
+      automationPlaybook: "Add Steps to Device from Profile",
+      automationDeviceStatus: "Ok"
     };
     $scope.config = angular.extend({}, defaults, config || {}, $scope.config || {});
     // Which reading the dashboard OPENS with. All three stay reachable from the

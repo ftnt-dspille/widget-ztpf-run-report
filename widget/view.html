@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.38/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.50/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -175,6 +175,10 @@
 /* ---- CHARTS layout ---------------------------------------------------- */
 .ztp-rr .rr-chart-card { display: flex; flex-direction: column; }
 .ztp-rr .rr-chart-head { display: flex; align-items: center; gap: 6px; }
+.ztp-rr .rr-chart-datefilter { display: flex; align-items: center; gap: 8px;
+  font-size: 12px; padding: 4px 10px; margin-bottom: 6px; border-radius: 4px;
+  background: rgba(56, 189, 248, .12); color: inherit; }
+.ztp-rr .rr-btn-sm { padding: 0 6px; font-size: 11px; }
 .ztp-rr .rr-chart-min, .ztp-rr .rr-chart-focus { margin: 0; }
 .ztp-rr .rr-chart-focus { border: 0; background: transparent; color: inherit; opacity: .45; cursor: pointer;
   padding: 0 2px; line-height: 1; }
@@ -326,6 +330,20 @@
 .ztp-rr .rr-timescale .ts-note { font-size: var(--rr-t-micro); opacity: .55; margin-left: auto; }
 .ztp-rr .rr-timescale .chip.rr-rchip { border: 1px solid var(--rr-line-2); border-radius: 20px; padding: 3px 11px; }
 .ztp-rr .rr-timescale .chip.rr-rchip + .chip.rr-rchip { border-left: 1px solid var(--rr-line-2); }
+.ztp-rr .rr-customrange { position: relative; display: inline-flex; }
+.ztp-rr .rr-customrange-pop { position: absolute; top: 100%; left: 0; margin-top: 6px; z-index: 5;
+  background: var(--rr-fill, #fff); border: 1px solid var(--rr-line-2); border-radius: 6px;
+  padding: 10px; display: flex; flex-direction: column; gap: 8px; min-width: 260px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.18); font-size: var(--rr-t-micro); }
+.ztp-rr .rr-customrange-pop label { display: flex; align-items: center; gap: 6px; }
+.ztp-rr .rr-customrange-pop input { font: inherit; padding: 2px 4px;
+  /* The native date/time control keeps its own white field background
+     regardless of this widget's dark theme, but `color` still cascades from
+     `.ztp-rr`'s `color: inherit` -- found live: that made the picked date
+     render in the theme's light text colour, effectively white-on-white and
+     invisible even though the field's actual value was correct. */
+  color: #1a1a1a; color-scheme: light; }
+.ztp-rr .rr-customrange-hint { margin: 0; opacity: .6; }
 
 /* ---- the facet panel ----------------------------------------------- */
 /* One ROW per axis, with the label in a fixed gutter. A wrapping
@@ -580,7 +598,7 @@
 /* The on-screen widget is not what gets printed -- exportPdf() builds its own
    document. These rules only keep an accidental browser print readable. */
 @media print {
-  .ztp-rr .rr-actions, .ztp-rr .rr-controls, .ztp-rr .rr-seg { display: none; }
+  .ztp-rr .rr-actions, .ztp-rr .rr-controls, .ztp-rr .rr-seg, .ztp-rr .rr-auto { display: none; }
   .ztp-rr tr { page-break-inside: avoid; }
 }
 
@@ -687,6 +705,22 @@
 .ztp-rr table.rr-steps .c-act { max-width: 190px; }
 .ztp-rr table.rr-steps .c-trg { max-width: 160px; }
 .ztp-rr table.rr-steps .c-when { width: 1%; white-space: nowrap; opacity: .8; }
+/* ---- Run Automation panel ---------------------------------------------
+   Inline under the header rather than a modal: it is a short pick-list, and
+   the playbook it fires opens its own prompt next. */
+.ztp-rr .rr-auto { margin: 10px 0; border: 1px solid var(--rr-line-2); border-radius: 8px; background: var(--rr-fill); }
+.ztp-rr .rr-auto-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--rr-line); }
+.ztp-rr .rr-auto-head .ttl { font-weight: 600; margin-right: auto; }
+.ztp-rr .rr-auto-head input[type=search] { min-width: 180px; padding: 3px 8px; border-radius: 4px; border: 1px solid var(--rr-line-2); background: transparent; color: inherit; font-size: 12px; }
+.ztp-rr .rr-auto-list { max-height: 260px; overflow-y: auto; }
+.ztp-rr .rr-auto-row { display: grid; grid-template-columns: 22px minmax(120px, 1.4fr) 1fr 1.2fr 1fr; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; cursor: pointer; }
+.ztp-rr .rr-auto-row:hover { background: var(--rr-hover); }
+.ztp-rr .rr-auto-row .dim { opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ztp-rr .rr-auto-msg { padding: 10px 12px; font-size: 12px; }
+.ztp-rr .rr-auto-msg.err { color: var(--rr-fail); }
+.ztp-rr .rr-auto-msg.ok { color: var(--rr-ok); }
+.ztp-rr .rr-auto-foot { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--rr-line); }
+.ztp-rr .rr-auto-foot .count { margin-right: auto; font-size: 12px; opacity: .8; }
 </style>
 
 <div class="ztp-rr" data-testid="ztp-run-report-root">
@@ -734,6 +768,10 @@
       <!-- Background, like the timer: a manual refresh should not blank the
            page and collapse everything either. `loading` alone disables it --
            `refreshing` would make the button flicker on every tick. -->
+      <button class="rr-btn primary" data-ng-if="config.showRunAutomation"
+              data-ng-click="auto.open ? closeAutomation() : openAutomation()"
+              data-ng-class="{on: auto.open}"
+              data-testid="rr-run-automation">Run Automation</button>
       <button class="rr-btn" data-ng-click="refresh()" data-ng-disabled="loading"
               data-testid="rr-refresh">Refresh</button>
       <!-- ONE export control, three destinations. Four sibling CSV buttons
@@ -770,6 +808,48 @@
       <button class="rr-btn primary" data-ng-click="exportPdf()"
               data-ng-disabled="loading || (!runsView.length && !deviceGrid.length)"
               data-testid="rr-pdf">PDF</button>
+    </div>
+  </div>
+
+  <!-- RUN AUTOMATION. Pick devices; the playbook asks for the rest (profile,
+       whether to run straight away) through its own prompt. -->
+  <div class="rr-auto" data-ng-if="auto.open" data-testid="rr-auto-panel">
+    <div class="rr-auto-head">
+      <span class="ttl">Run automation on {{ config.automationDeviceStatus }} devices</span>
+      <input type="search" placeholder="Search name, IP, platform"
+             data-ng-model="auto.search" data-ng-disabled="auto.loading || !auto.devices.length"
+             data-testid="rr-auto-search">
+      <button class="rr-btn rr-btn-sm" data-ng-click="autoSelectAll(true)"
+              data-ng-disabled="!autoVisible().length" data-testid="rr-auto-all">All</button>
+      <button class="rr-btn rr-btn-sm" data-ng-click="autoSelectAll(false)"
+              data-ng-disabled="!autoSelected().length" data-testid="rr-auto-none">None</button>
+    </div>
+    <div class="rr-auto-msg" data-ng-if="auto.loading" data-testid="rr-auto-loading">Loading devices...</div>
+    <div class="rr-auto-msg" data-ng-if="!auto.loading && !auto.error && !auto.devices.length"
+         data-testid="rr-auto-empty">No {{ config.automationDeviceStatus }} devices that are not already running.</div>
+    <div class="rr-auto-list" data-ng-if="!auto.loading && auto.devices.length">
+      <label class="rr-auto-row" data-ng-repeat="d in autoVisible() track by d.uuid"
+             data-testid="rr-auto-device">
+        <input type="checkbox" data-ng-model="auto.selected[d.uuid]"
+               data-testid="rr-auto-check-{{ d.name }}">
+        <span title="{{ d.name }}">{{ d.name }}</span>
+        <span class="dim">{{ d.managementIP }}</span>
+        <span class="dim" title="{{ d.platform }}">{{ d.platform }}</span>
+        <span class="dim" title="{{ d.firmware }}">{{ d.firmware }}</span>
+      </label>
+      <div class="rr-auto-msg" data-ng-if="!autoVisible().length">Nothing matches "{{ auto.search }}".</div>
+    </div>
+    <div class="rr-auto-msg err" data-ng-if="auto.error" data-testid="rr-auto-error">{{ auto.error }}</div>
+    <div class="rr-auto-msg ok" data-ng-if="auto.done" data-testid="rr-auto-done">
+      Started "{{ auto.done.playbook }}" on {{ auto.done.count }} device{{ auto.done.count === 1 ? '' : 's' }}.
+      It will ask for the automation profile next.
+    </div>
+    <div class="rr-auto-foot">
+      <span class="count" data-testid="rr-auto-count">{{ autoSelected().length }} of {{ auto.devices.length }} selected</span>
+      <button class="rr-btn" data-ng-click="closeAutomation()" data-testid="rr-auto-cancel">Close</button>
+      <button class="rr-btn primary" data-ng-click="runAutomation()"
+              data-ng-disabled="!autoSelected().length || auto.running"
+              data-testid="rr-auto-run">{{ auto.running ? 'Starting...' : 'Run on ' + autoSelected().length }}</button>
     </div>
   </div>
   <!-- A long export says so. The step sheet is two round trips over every step
@@ -866,18 +946,8 @@
                couple of stragglers dragged the mean out -- Min/Max say that at
                a glance. Gated on avgSeconds, same as the old single fact was:
                no timed run in the window means nothing to report. -->
-          <div class="hl-runtime" data-ng-if="summary.avgGroupSeconds > 0" data-testid="rr-runtime-groups">
-            <span class="f-l">Run Group Times:</span>
-            <span class="hl-runtime-stat"><span class="f-l">Min</span><b class="f-n">{{ summary.minGroupRuntime }}</b></span>
-            <span class="hl-runtime-stat"><span class="f-l">Avg</span><b class="f-n">{{ summary.avgGroupRuntime }}</b></span>
-            <span class="hl-runtime-stat"><span class="f-l">Max</span><b class="f-n">{{ summary.maxGroupRuntime }}</b></span>
-          </div>
-          <div class="hl-runtime" data-ng-if="summary.avgSeconds > 0" data-testid="rr-runtime">
-            <span class="f-l">Step Run Times:</span>
-            <span class="hl-runtime-stat"><span class="f-l">Min</span><b class="f-n">{{ summary.minRuntime }}</b></span>
-            <span class="hl-runtime-stat"><span class="f-l">Avg</span><b class="f-n">{{ summary.avgRuntime }}</b></span>
-            <span class="hl-runtime-stat"><span class="f-l">Max</span><b class="f-n">{{ summary.maxRuntime }}</b></span>
-          </div>
+          <div class="hl-runtime" data-ng-if="summary.avgGroupSeconds > 0" data-testid="rr-runtime-groups"><span class="f-l">Run Group Times ( Min:</span><b class="f-n">{{ summary.minGroupRuntime }}</b><span class="f-l"> Avg:</span><b class="f-n">{{ summary.avgGroupRuntime }}</b><span class="f-l"> Max:</span><b class="f-n">{{ summary.maxGroupRuntime }}</b><span class="f-l"> )</span></div>
+          <div class="hl-runtime" data-ng-if="summary.avgSeconds > 0" data-testid="rr-runtime"><span class="f-l">Step Times ( Min:</span><b class="f-n">{{ summary.minRuntime }}</b><span class="f-l"> Avg:</span><b class="f-n">{{ summary.avgRuntime }}</b><span class="f-l"> Max:</span><b class="f-n">{{ summary.maxRuntime }}</b><span class="f-l"> )</span></div>
         </div>
       </div>
 
@@ -948,6 +1018,39 @@
     <div class="rr-timescale" data-testid="rr-range">
       <span class="ts-label">Time scale</span>
       <button class="chip rr-rchip" data-ng-repeat="r in RANGES track by r.id"
+              data-ng-if="r.id !== 'all'"
+              data-ng-class="{on: range === r.id}" data-ng-click="setRange(r.id)"
+              data-testid="rr-range-{{r.id}}">{{ r.label }}</button>
+      <!-- A DATE RANGE, sitting to the left of "All time" -- it is the same
+           kind of question as the fixed chips (what window is the fleet
+           being read over) but answered with exact dates instead of a
+           relative span. Clicking a chart bucket (see toggleDateBucket)
+           fills these same fields in, so the picker and a chart click are
+           one control read two ways, not two competing ones. -->
+      <div class="rr-customrange">
+        <button class="chip rr-rchip" data-ng-class="{on: isCustomRange()}"
+                data-ng-click="toggleCustomRange()"
+                data-testid="rr-range-custom">{{ isCustomRange() ? customRangeLabel() : "Date range" }}</button>
+        <div class="rr-customrange-pop" data-ng-if="customRangeOpen" data-testid="rr-customrange-pop">
+          <label>From
+            <input type="date" data-ng-model="customRange.fromDate" data-testid="rr-customrange-from-date">
+            <input type="time" data-ng-model="customRange.fromTime" data-testid="rr-customrange-from-time">
+          </label>
+          <label>To
+            <input type="date" data-ng-model="customRange.toDate" data-testid="rr-customrange-to-date">
+            <input type="time" data-ng-model="customRange.toTime" data-testid="rr-customrange-to-time">
+          </label>
+          <!-- Picking the SAME date for from and to (or leaving "to" blank)
+               means "that whole day" -- 00:00 through 23:59, editable if a
+               narrower window inside the day is wanted. -->
+          <p class="rr-customrange-hint">Same date for both = the whole day (00:00-23:59). Hours/minutes are yours to narrow.</p>
+          <button class="rr-btn primary" data-ng-click="applyCustomRange()"
+                  data-ng-disabled="!customRange.fromDate"
+                  data-testid="rr-customrange-apply">Apply</button>
+        </div>
+      </div>
+      <button class="chip rr-rchip" data-ng-repeat="r in RANGES track by r.id"
+              data-ng-if="r.id === 'all'"
               data-ng-class="{on: range === r.id}" data-ng-click="setRange(r.id)"
               data-testid="rr-range-{{r.id}}">{{ r.label }}</button>
       <span class="ts-note" data-testid="rr-range-note">
@@ -1069,6 +1172,17 @@
                     data-testid="rr-chart-min-line">&#9656;</button>
             Steps over time
             <span class="rr-chart-sub">{{ lineChart.hourly ? 'by hour' : 'by day' }}</span>
+            <span class="rr-chart-sub" data-ng-if="!isCustomRange()"
+                  title="Click a bar to set the Time Scale's Date Range to that bucket. Shift-click a second bar to span a range between them.">
+              &middot; click to filter, shift-click for a range
+            </span>
+            <!-- Stacked bar is the default rendering; this swaps to a line
+                 chart and back without touching the underlying data -- see
+                 $scope.toggleChartType. -->
+            <button class="rr-chart-focus" data-ng-if="!isChartMinimized('line')"
+                    data-ng-click="toggleChartType()"
+                    data-ng-attr-title="{{ chartType === 'bar' ? 'Switch to line chart' : 'Switch to stacked bar chart' }}"
+                    data-testid="rr-chart-type-toggle">{{ chartType === 'bar' ? '📈' : '📊' }}</button>
             <!-- Unicode corner-arrows glyph -- the same "no icon font" rule
                  the layout tabs' inline SVGs follow, just cheaper to write
                  for a single stand-in glyph than a fourth <svg>. -->
@@ -1079,6 +1193,11 @@
                     data-testid="rr-chart-focus-line">&#10021;</button>
           </h4>
           <div data-ng-if="!isChartMinimized('line')">
+            <div class="rr-chart-datefilter" data-ng-if="isCustomRange()" data-testid="rr-chart-datefilter">
+              Filtered to {{ customRangeLabel() }}
+              <button class="rr-btn rr-btn-sm" data-ng-click="clearChartRange()"
+                      data-testid="rr-chart-datefilter-clear">&times; clear</button>
+            </div>
             <div class="rr-state" data-ng-if="!lineChart.columns.length" data-testid="rr-chart-line-empty">
               No timed run group in this window.
             </div>
@@ -1217,10 +1336,6 @@
                  among eighty. Named, not just an icon: a bare funnel beside a
                  run group and a bare funnel beside a device are the same
                  picture doing two different things. -->
-            <button class="rr-rowfilter" data-ng-class="{on: facetOn('group', g.name)}"
-                    data-ng-click="facetToggle('group', g.name); $event.stopPropagation()"
-                    title="Show only this run group"
-                    data-testid="rr-run-filter"><svg class="rr-funnel" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" focusable="false"><path d="M1.5 2.5h13L9.5 8.4v4.3l-3 1.8V8.4z" fill="currentColor"></path></svg>Filter Group</button>
             <!-- OPEN RECORD, beside the thing it opens. It used to be a
                  word-and-arrow link pinned to the far right of the row, a
                  screen away from the name it belonged to and in a different
@@ -1230,6 +1345,15 @@
             <a class="rr-open" data-ng-if="groupUrl(g)" data-ng-href="{{ groupUrl(g) }}"
                data-ng-click="openRecord(groupUrl(g), $event)"
                title="Open Record" data-testid="rr-run-link">&#8599;</a>
+            <!-- FILTER BY THIS ROW, icon-only -- the word beside the funnel
+                 cost as much width as a short device name, on a row that is
+                 already the widest thing on the page. The mouseover title
+                 says the same thing the label used to. Sits right of Open
+                 Record, the row's other one-click action. -->
+            <button class="rr-rowfilter" data-ng-class="{on: facetOn('group', g.name)}"
+                    data-ng-click="facetToggle('group', g.name); $event.stopPropagation()"
+                    title="Filter Group"
+                    data-testid="rr-run-filter"><svg class="rr-funnel" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" focusable="false"><path d="M1.5 2.5h13L9.5 8.4v4.3l-3 1.8V8.4z" fill="currentColor"></path></svg></button>
             <span class="run-when">{{ stamp(g.createDate) }}</span>
           </span>
           <span class="pill" data-ng-class="verdictClass(g.verdict)"
@@ -1497,13 +1621,13 @@
           <span class="rr-caret" data-ng-class="{on: isDeviceRowOpen(d)}">&#9656;</span>
           <span class="run-id">
             <span class="run-name" data-testid="rr-device-name">{{ d.name }}</span>
-            <button class="rr-rowfilter" data-ng-class="{on: facetOn('device', d.name)}"
-                    data-ng-click="facetToggle('device', d.name); $event.stopPropagation()"
-                    title="Show only this device"
-                    data-testid="rr-device-filter"><svg class="rr-funnel" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" focusable="false"><path d="M1.5 2.5h13L9.5 8.4v4.3l-3 1.8V8.4z" fill="currentColor"></path></svg>Filter Device</button>
             <a class="rr-open" data-ng-if="deviceUrl(d)" data-ng-href="{{ deviceUrl(d) }}"
                data-ng-click="openRecord(deviceUrl(d), $event)"
                title="Open Record" data-testid="rr-device-link">&#8599;</a>
+            <button class="rr-rowfilter" data-ng-class="{on: facetOn('device', d.name)}"
+                    data-ng-click="facetToggle('device', d.name); $event.stopPropagation()"
+                    title="Filter Device"
+                    data-testid="rr-device-filter"><svg class="rr-funnel" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" focusable="false"><path d="M1.5 2.5h13L9.5 8.4v4.3l-3 1.8V8.4z" fill="currentColor"></path></svg></button>
             <span class="run-when mono">{{ d.managementIP || '--' }}<span
               data-ng-if="d.platform"> &middot; {{ d.platform }}</span></span>
           </span>

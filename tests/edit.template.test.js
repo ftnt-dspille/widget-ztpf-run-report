@@ -32,7 +32,7 @@ describe("edit.html modal contract", () => {
   it("labels every field with .control-label", () => {
     const labels = html.match(/<label[^>]*>/g) || [];
     const plain  = labels.filter((l) => !/control-label/.test(l)
-                                     && !/rr-cfg-(trend|groups|newtab|tags)/.test(l));
+                                     && !/rr-cfg-(trend|groups|newtab|tags|auto)/.test(l));
     expect(plain).toEqual([]);   // checkbox labels wrap their input; the rest must be control-label
   });
 

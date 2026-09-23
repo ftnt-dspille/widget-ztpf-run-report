@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1038DevCtrl";
+const CTRL_NAME = "ztpRunReport1050DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -622,6 +622,205 @@ describe("Charts layout", () => {
       expect(cfg.data.colors).toBeTruthy();
       expect(cfg.data.colors.Complete).toBe($scope.lineChart.colors.Complete);
       expect(cfg.colors).toBeUndefined();
+    } finally {
+      delete window.c3;
+      document.body.removeChild(el);
+    }
+  });
+
+  test("the line chart renders as a stacked bar by default, and toggles back to a line", () => {
+    const { $scope, $timeout } = boot({});
+    const generateCalls = [];
+    const el = document.createElement("div");
+    el.id = $scope.chartDomId("line");
+    document.body.appendChild(el);
+    window.c3 = { generate: (cfg) => { generateCalls.push(cfg); return { destroy: () => {} }; } };
+    try {
+      $scope.setLayout("charts");
+      $timeout.flush();
+      var cfg = generateCalls[generateCalls.length - 1];
+      expect(cfg.data.type).toBe("bar");
+      // Stacking is a `groups` entry, not a chart-type option on its own --
+      // c3 draws side-by-side bars per bucket without it.
+      expect(cfg.data.groups).toEqual([$scope.lineChart.seriesLabels]);
+
+      $scope.toggleChartType();
+      cfg = generateCalls[generateCalls.length - 1];
+      expect(cfg.data.type).toBe("line");
+      expect(cfg.data.groups).toEqual([]);
+    } finally {
+      delete window.c3;
+      document.body.removeChild(el);
+    }
+  });
+
+  // Regression coverage for the click-to-filter wiring: c3's `data.onclick`
+  // hands back the clicked element's bucket index, which has to map onto
+  // lineChart.bucketStarts (not a re-parse of the display label -- see the
+  // comment on lineChartData's bucketStarts for why that's lossy).
+  //
+  // A click now sets the Time Scale's own Date Range and RE-FETCHES -- the
+  // same action as picking that window in the custom range picker -- rather
+  // than narrowing the chart's own reading in place. Leaving the range is
+  // the same explicit clear the picker's own banner offers, not a second
+  // click on the chart: a re-fetch rescales the chart's own buckets (a
+  // 7-day view of days becomes an hourly view once narrowed), so an index
+  // clicked before the rescale can never be compared against the one after.
+  test("clicking a chart bucket sets the custom Date Range and re-fetches; clearChartRange leaves it", () => {
+    const { $scope, $timeout, $httpBackend } = boot({});
+    const el = document.createElement("div");
+    el.id = $scope.chartDomId("line");
+    document.body.appendChild(el);
+    var lastCfg;
+    window.c3 = { generate: (cfg) => { lastCfg = cfg; return { destroy: () => {} }; } };
+    try {
+      $scope.setLayout("charts");
+      $timeout.flush();
+      expect($scope.lineChart.bucketStarts.length).toBeGreaterThan(0);
+      var clickedStart = $scope.lineChart.bucketStarts[0];
+
+      lastCfg.data.onclick({ index: 0 });
+      $httpBackend.flush();
+      expect($scope.range).toBe("custom");
+      expect($scope._customRangeBounds().startSec).toBe(clickedStart);
+
+      $scope.clearChartRange();
+      $httpBackend.flush();
+      expect($scope.range).toBe("7d");
+    } finally {
+      delete window.c3;
+      document.body.removeChild(el);
+    }
+  });
+
+  // Regression: the first version of click-to-filter could only ever select
+  // ONE bucket at a time -- there was no way to ask for a span of days.
+  // Shift-clicking a second bucket now widens the filter from the first
+  // click (the anchor) through whichever bucket was shift-clicked.
+  test("shift-clicking a second bucket widens the custom Date Range from the anchor", () => {
+    const { $scope, $timeout, $httpBackend } = boot({});
+    const el = document.createElement("div");
+    el.id = $scope.chartDomId("line");
+    document.body.appendChild(el);
+    window.c3 = { generate: () => ({ destroy: () => {} }) };
+    try {
+      $scope.setLayout("charts");
+      $timeout.flush();
+      var DAY = 86400;
+      var d0 = $scope.lineChart.bucketStarts[0];
+
+      // The anchor click -- a plain click, no shift -- against a controlled
+      // 4-bucket daily chart.
+      $scope.lineChart = { bucketStarts: [d0, d0 + DAY, d0 + 2 * DAY, d0 + 3 * DAY],
+                            bucketEnds: [d0 + DAY, d0 + 2 * DAY, d0 + 3 * DAY, d0 + 4 * DAY] };
+      $scope._toggleDateBucket(0, false);
+      $httpBackend.flush();
+      expect($scope._customRangeBounds().startSec).toBe(d0);
+      expect($scope._customRangeBounds().endSec).toBe(d0 + DAY - 1);
+
+      // Re-fetching under the anchor's single day rescales the chart to a
+      // DIFFERENT bucket layout (a 7-day view of days becomes an hourly view
+      // of one day) -- simulated here rather than relied on from the real
+      // render pipeline, since that rescale's exact shape is not this
+      // test's concern. Shift-click bucket 1 of this new, unrelated layout:
+      // the range must still run from the ORIGINAL anchor through it, which
+      // is only possible because the anchor is remembered by epoch and not
+      // by index.
+      var HOUR = 3600;
+      var h0 = d0 + 10 * DAY;
+      $scope.lineChart = { bucketStarts: [h0, h0 + HOUR], bucketEnds: [h0 + HOUR, h0 + 2 * HOUR] };
+      $scope._toggleDateBucket(1, true);
+      $httpBackend.flush();
+      expect($scope._customRangeBounds().startSec).toBe(d0);
+      expect($scope._customRangeBounds().endSec).toBe(h0 + 2 * HOUR - 1);
+    } finally {
+      delete window.c3;
+      document.body.removeChild(el);
+    }
+  });
+
+  // Custom date range: picking a window re-fetches with an explicit gte/lte
+  // pair, unlike the fixed chips which only ever send a gte bound.
+  test("applyCustomRange fetches with an explicit from/to window and sets the range to 'custom'", () => {
+    const { $scope, $httpBackend } = boot({});
+    $scope.customRange = { fromDate: "2026-08-10", fromTime: "00:00",
+                            toDate: "2026-08-12", toTime: "23:59" };
+    $httpBackend.expectPOST(/ztpf_run_groups/, (body) => {
+      const b = JSON.parse(body);
+      const f = b.filters || [];
+      return f.some((x) => x.field === "createDate" && x.operator === "gte") &&
+             f.some((x) => x.field === "createDate" && x.operator === "lte");
+    }).respond(200, hydra(GROUPS));
+    $scope.applyCustomRange();
+    $httpBackend.flush();
+    expect($scope.range).toBe("custom");
+    expect($scope.customRangeOpen).toBe(false);
+  });
+
+  test("picking the same date for from and to means the whole day, 00:00-23:59", () => {
+    const { $scope } = boot({});
+    $scope.customRange = { fromDate: "2026-08-10", fromTime: "00:00", toDate: "", toTime: "23:59" };
+    const b = $scope._customRangeBounds();
+    expect(new Date(b.startSec * 1000).getHours()).toBe(0);
+    expect(new Date(b.endSec * 1000).getHours()).toBe(23);
+    expect(new Date(b.endSec * 1000).getMinutes()).toBe(59);
+  });
+
+  // Regression, found live: Angular's own input[type=date] directive binds
+  // ng-model to a Date object (UTC midnight of the picked day), not the
+  // "YYYY-MM-DD" string the field displays. String-concatenating that Date
+  // produced its toString() output glued to a time suffix, which `new Date()`
+  // could not parse -- every custom range picked through the actual UI
+  // silently failed to apply, even though the string-only unit test above
+  // passed. _customRangeBounds/customRangeLabel must handle both shapes.
+  test("custom range bounds and label work when the date fields hold Date objects (the real UI shape)", () => {
+    const { $scope } = boot({});
+    // LOCAL midnight, matching Angular's own input[type=date] convention --
+    // Date.UTC here would land a day early once extracted with local getters
+    // in any negative-UTC-offset zone (found live -- see toDateStr).
+    $scope.customRange = { fromDate: new Date(2026, 8, 18), fromTime: "00:00",
+                            toDate: new Date(2026, 8, 18), toTime: "23:59" };
+    const b = $scope._customRangeBounds();
+    expect(b).toBeTruthy();
+    expect(new Date(b.startSec * 1000).getDate()).toBe(18);
+    expect(new Date(b.startSec * 1000).getHours()).toBe(0);
+    expect(new Date(b.endSec * 1000).getHours()).toBe(23);
+    expect($scope.customRangeLabel()).toBe("2026-09-18");
+  });
+
+  test("applyCustomRange is a no-op with no from date", () => {
+    const { $scope } = boot({});
+    const before = $scope.range;
+    $scope.applyCustomRange();
+    expect($scope.range).toBe(before);
+  });
+
+  // The Time Scale reflects a chart click: clicking a bucket is the same
+  // action as picking that window in the custom range picker, not a second,
+  // disconnected way to filter.
+  test("clicking a chart bucket fills in the custom date range fields to match", () => {
+    const { $scope, $timeout, $httpBackend } = boot({});
+    const el = document.createElement("div");
+    el.id = $scope.chartDomId("line");
+    document.body.appendChild(el);
+    var lastCfg;
+    window.c3 = { generate: (cfg) => { lastCfg = cfg; return { destroy: () => {} }; } };
+    try {
+      $scope.setLayout("charts");
+      $timeout.flush();
+      lastCfg.data.onclick({ index: 0 });
+      $httpBackend.flush();
+      expect($scope.customRange.fromDate).toBeTruthy();
+      // A Date object at LOCAL midnight of the day clicked -- the same shape
+      // Angular's own input[type=date] directive puts in the model, which is
+      // what makes the picker's field actually display it (a plain
+      // "YYYY-MM-DD" string, or a UTC-midnight Date, both left the native
+      // input showing the wrong thing -- found live, see setCustomRangeFromEpoch).
+      var expectStart = new Date($scope.lineChart.bucketStarts[0] * 1000);
+      expect($scope.customRange.fromDate instanceof Date).toBe(true);
+      expect($scope.customRange.fromDate.getFullYear()).toBe(expectStart.getFullYear());
+      expect($scope.customRange.fromDate.getMonth()).toBe(expectStart.getMonth());
+      expect($scope.customRange.fromDate.getDate()).toBe(expectStart.getDate());
     } finally {
       delete window.c3;
       document.body.removeChild(el);
@@ -1648,6 +1847,21 @@ describe("the ZTPF run/step board", () => {
     expect($scope.facetOn("device", "FG2")).toBe(true);
   });
 
+  // Regression: the "Device Status" facet used to read `connectionStatus`, a
+  // raw up/down reachability flag -- so a device the fleet called "Ok" showed
+  // "up" in the filter, two disagreeing answers to the same question on one
+  // row. It now reads the device record's own `status` field.
+  test("Device Status facet reads the device record's own status, not connectionStatus", () => {
+    const devices = [
+      Object.assign({}, DEVICES[0], { connectionStatus: "up", status: qs("Ok") }),
+      DEVICES[1]
+    ];
+    const { $scope } = boot({}, { devices: hydra(devices) });
+    const names = $scope.vocab.deviceStatus.map((v) => v.name);
+    expect(names).toContain("Ok");
+    expect(names).not.toContain("up");
+  });
+
   test("a long vocabulary collapses, but never while something in it is picked", () => {
     const facts = [];
     for (let i = 0; i < 20; i++) {
@@ -1670,6 +1884,21 @@ describe("the ZTPF run/step board", () => {
     // A hidden ACTIVE chip is a filter the user can neither see nor undo.
     $scope.facetToggle("action", "Action 19");
     expect($scope.facetShown("action")).toHaveLength(20);
+    expect($scope.facetCollapsible("action")).toBe(false);
+  });
+
+  test("an axis with 6 or fewer values never offers '+N more'", () => {
+    // Six short chips is one line on any dashboard width; a "+1 more" behind
+    // them saved no room and just added a click for nothing.
+    const facts = [];
+    for (let i = 0; i < 6; i++) {
+      facts.push({ grp: "rg-2", device: "FG1", action: "Action " + i,
+                   status: "Complete", exception: "OK", secs: 1, n: 1 });
+    }
+    const { $scope } = boot({}, { facts });
+    expect($scope.vocab.action).toHaveLength(6);
+    expect($scope.facetShown("action")).toHaveLength(6);
+    expect($scope.facetMore("action")).toBe(0);
     expect($scope.facetCollapsible("action")).toBe(false);
   });
 
@@ -2893,5 +3122,81 @@ describe("the export menu adopts the host's own surface colour", () => {
       // those colours on every theme or they stop being a signal.
       .filter((d) => !/--rr-(fail|run|wait|ok|exc|accent)/.test(d));
     expect(opaqueLiterals).toEqual([]);
+  });
+});
+
+describe("Run Automation", () => {
+  function open(opts) {
+    const bodies = [];
+    const env = boot({ prefetchDevices: 0 }, Object.assign({ bodies }, opts || {}));
+    bodies.length = 0;
+    env.$scope.openAutomation();
+    env.$httpBackend.flush();
+    return Object.assign(env, { bodies });
+  }
+
+  test("opening lists devices from a status + not-running query", () => {
+    const { $scope, bodies } = open();
+    const q = bodies.filter((b) => (b.filters || []).some((f) => f.field === "ztpfRunning"))[0];
+    expect(q.filters).toEqual([
+      { field: "status.itemValue", operator: "eq", value: "Ok" },
+      { field: "ztpfRunning", operator: "neq", value: true }
+    ]);
+    expect($scope.auto.loading).toBe(false);
+    expect($scope.auto.devices.map((d) => d.name)).toEqual(["FG1", "FG2"]);
+  });
+
+  test("select-all only ticks what the search is showing", () => {
+    const { $scope } = open();
+    $scope.auto.search = "fg2";
+    $scope.autoSelectAll(true);
+    expect($scope.autoSelected().map((d) => d.name)).toEqual(["FG2"]);
+    $scope.autoSelectAll(false);
+    expect($scope.autoSelected()).toEqual([]);
+  });
+
+  test("run resolves the playbook by name, then posts the selected devices to its route", () => {
+    const { $scope, $httpBackend } = open();
+    const posted = [];
+    $httpBackend.whenPOST(/\/api\/query\/workflows/).respond((m, u, data) => {
+      const b = JSON.parse(data);
+      expect(b.filters[0]).toEqual({ field: "name", operator: "eq", value: "Add Steps to Device from Profile" });
+      return [200, hydra([{ uuid: "pb-1", name: "Add Steps to Device from Profile" }])];
+    });
+    $httpBackend.whenGET(/\/api\/3\/workflows\/pb-1\?.*\$triggerOnly=true/).respond(200, {
+      triggerStep: "/api/3/workflow_steps/t1",
+      steps: [{ uuid: "t1", arguments: { route: "route-abc" } }]
+    });
+    $httpBackend.whenPOST("/api/triggers/1/action/route-abc").respond((m, u, data) => {
+      posted.push(JSON.parse(data));
+      return [200, { task_id: "task-1" }];
+    });
+    $scope.auto.selected = { d2: true };
+    $scope.runAutomation();
+    $httpBackend.flush();
+    expect(posted).toEqual([{
+      __resource: "ztpf_devices", __uuid: "pb-1", records: ["/api/3/ztpf_devices/d2"]
+    }]);
+    expect($scope.auto.done).toEqual({ count: 1, playbook: "Add Steps to Device from Profile" });
+    expect($scope.auto.error).toBeNull();
+    expect($scope.autoSelected()).toEqual([]);
+  });
+
+  test("a missing playbook is reported, and nothing is triggered", () => {
+    const { $scope, $httpBackend } = open();
+    $httpBackend.whenPOST(/\/api\/query\/workflows/).respond(200, hydra([]));
+    $scope.auto.selected = { d1: true };
+    $scope.runAutomation();
+    $httpBackend.flush();
+    expect($scope.auto.error).toMatch(/not found or is not active/);
+    expect($scope.auto.done).toBeFalsy();
+    $httpBackend.verifyNoOutstandingRequest();
+  });
+
+  test("run does nothing with no devices selected", () => {
+    const { $scope, $httpBackend } = open();
+    $scope.runAutomation();
+    $httpBackend.verifyNoOutstandingRequest();
+    expect($scope.auto.running).toBeFalsy();
   });
 });
