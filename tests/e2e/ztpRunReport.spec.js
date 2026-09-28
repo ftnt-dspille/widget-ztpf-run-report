@@ -238,7 +238,19 @@ test.describe('ztpRunReport', () => {
           }
           return r.fulfill(json(doc));
         }
-        if (alias.indexOf('exception') !== -1) return r.fulfill(json(FACTS));
+        if (alias.indexOf('exception') !== -1) {
+          // __crowdActions: one distinct action name per fact row, so the
+          // action axis has far more values than FACET_MIN_TO_HIDE and
+          // genuinely collapses. The captured fleet has only five actions.
+          if (config && config.__crowdActions) {
+            return r.fulfill(json({
+              'hydra:member': memberOf(FACTS).map((m, i) => Object.assign({}, m,
+                { action: 'FortiManager Automation Action ' + (i + 1) })),
+              'hydra:totalItems': memberOf(FACTS).length
+            }));
+          }
+          return r.fulfill(json(FACTS));
+        }
         return r.fulfill(json(STEP_AGG));
       }
       // FOUR reads share this URL now. A uuid filter is one step's rendered
@@ -333,6 +345,20 @@ test.describe('ztpRunReport', () => {
     // box teaches that neither copy is the one to read.
     await expect(page.getByTestId('rr-headline-n')).toHaveText('2');
     await expect(page.getByTestId('rr-fact-runs')).toHaveCount(0);
+  });
+
+  test('the run-group row limit caps the list, not the headline', async ({ page }) => {
+    // Regression: the limit used to slice the runs BEFORE anything was
+    // counted, so a wide window summarised only the newest N runs.
+    await mount(page, { runGroupLimit: 1 });
+    await expect(page.getByTestId('rr-headline-n')).toHaveText('2');
+    await expect(page.getByTestId('rr-range-note')).toContainText('2 run groups in this window');
+    await expect(page.getByTestId('rr-run')).toHaveCount(1);
+    await expect(page.getByTestId('rr-run-count')).toContainText('1 of 2 runs shown');
+    await page.getByTestId('rr-runs-show-more').click();
+    await expect(page.getByTestId('rr-run')).toHaveCount(2);
+    await expect(page.getByTestId('rr-runs-more')).toHaveCount(0);
+    await expect(page.getByTestId('rr-headline-n')).toHaveText('2');
   });
 
   // -------------------------------------------------------------------------
@@ -849,6 +875,20 @@ test.describe('ztpRunReport', () => {
     expect(got.length).toBeGreaterThan(2);
   });
 
+  test('a short axis wraps instead of clipping chips it never offers "+N more" for', async ({ page }) => {
+    // An axis at or below FACET_MIN_TO_HIDE never collapses, so it must never
+    // take the shut row's nowrap+overflow:hidden either -- in a narrow tile
+    // that clipped automation actions off the edge with no way to reach them.
+    await page.setViewportSize({ width: 600, height: 900 });
+    await mount(page, { range: 'all' });
+    const panel = await openFilters(page);
+    const action = panel.getByTestId('rr-facet-action');
+    await expect(action).not.toHaveClass(/fc-shut/);
+    const m = await action.locator('.fc-chips').evaluate((el) =>
+      ({ sw: el.scrollWidth, cw: el.clientWidth }));
+    expect(m.sw).toBeLessThanOrEqual(m.cw + 1);
+  });
+
   test('a shut axis draws ONE line, with room for its own button', async ({ page }) => {
     // This is the test that cannot be written anywhere but a browser: it is
     // about layout, and jsdom lays nothing out. FACET_PEEK alone could not
@@ -860,11 +900,18 @@ test.describe('ztpRunReport', () => {
     // out -- it proves the constant was lucky, not that the row is bounded.
     // A dashboard tile is routinely this narrow.
     await page.setViewportSize({ width: 600, height: 900 });
-    await mount(page, { range: 'all' });
+    await mount(page, { range: 'all', __crowdActions: true });
     const panel = await openFilters(page);
     const rows = panel.locator('.rr-facet.fc-shut');
     const n = await rows.count();
     expect(n).toBeGreaterThan(0);
+    // The fit pass runs on a $timeout AFTER the panel opens (it has no width
+    // to measure while shut), so "visible" is not yet "fitted". Wait for the
+    // measured state -- no shut row overflowing -- before asserting on it.
+    await expect.poll(() => rows.evaluateAll((els) => els.every((el) => {
+      const b = el.querySelector('.fc-chips');
+      return b && b.scrollWidth <= b.clientWidth + 1;
+    })), { timeout: 3000 }).toBe(true);
     for (let i = 0; i < n; i++) {
       const box = rows.nth(i).locator('.fc-chips');
       // "One line" is a statement about the row's HEIGHT, not about its

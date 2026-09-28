@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1051DevCtrl";
+const CTRL_NAME = "ztpRunReport1053DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -1414,6 +1414,28 @@ describe("run-scoped summary in the Runs layout", () => {
     expect($scope.tree.length).toBe(1);
     expect($scope.runGroupsTotal).toBe(1);   // only one group in the fixture
     expect($scope.runKpi.runsTotal).toBe($scope.runGroupsTotal);
+  });
+
+  test("the row limit caps the list, never the totals or the charts", () => {
+    // Regression: the slice to runGroupLimit used to happen BEFORE the run
+    // model was built, so a 2026-08-01 -> today window on a box with 108 runs
+    // summarised only the 25 newest and drew an empty August.
+    const three = [900, 800, 700].map((t, i) => Object.assign({}, GROUPS[0],
+      { name: "rg-" + i, uuid: "g" + i, createDate: t, modifyDate: t + 60 }));
+    const { $scope } = boot({ prefetchDevices: 0, runGroupLimit: 1 },
+                            { groups: hydra(three) });
+    expect($scope.groups).toHaveLength(3);
+    expect($scope.runs).toHaveLength(3);
+    expect($scope.runsView).toHaveLength(3);
+    expect($scope.runGroupsTotal).toBe(3);
+    // Only the DRAWN rows are capped...
+    expect($scope.runsShown.map((g) => g.name)).toEqual(["rg-0"]);
+    // ...and "show more" draws the next batch without touching the totals.
+    $scope.showMoreRuns();
+    expect($scope.runsShown).toHaveLength(2);
+    $scope.showMoreRuns();
+    expect($scope.runsShown).toHaveLength(3);
+    expect($scope.runsView).toHaveLength(3);
   });
 });
 

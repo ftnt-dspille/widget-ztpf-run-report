@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.51/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.53/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -798,7 +798,7 @@
         <!-- The overlay is what makes an outside click dismiss the menu. A
              dropdown that only closes on its own button is the half-finished
              kind that ends up stuck open behind the next thing you do. -->
-        <span class="rr-menu-veil" data-ng-if="exportOpen" data-ng-click="closeExport()"></span>
+        <span class="rr-menu-veil" data-ng-if="exportOpen" data-ng-click="closeExport()" data-testid="rr-export-veil"></span>
         <span class="rr-menu-pop" data-ng-if="exportOpen" data-testid="rr-export-menu">
           <button data-ng-click="exportRunGroupsCsv()"
                   data-ng-disabled="!runsView.length"
@@ -1063,8 +1063,7 @@
               data-ng-class="{on: range === r.id}" data-ng-click="setRange(r.id)"
               data-testid="rr-range-{{r.id}}">{{ r.label }}</button>
       <span class="ts-note" data-testid="rr-range-note">
-        {{ runs.length }} run group{{ runs.length === 1 ? '' : 's' }} in this window<span
-          data-ng-if="runGroupsTotal > runs.length"> &middot; {{ runGroupsTotal }} on the box (raise "run-group rows" in settings)</span>
+        {{ runs.length }} run group{{ runs.length === 1 ? '' : 's' }} in this window
       </span>
     </div>
 
@@ -1115,7 +1114,7 @@
            measures how many chips fit on ONE line before the row wraps. -->
       <div class="rr-facet" data-ng-repeat="f in FACETS track by f.id"
            data-ng-if="vocab[f.id].length" data-axis="{{f.id}}"
-           data-ng-class="{'fc-shut': !facetOpen[f.id] && !facetCount(f.id)}"
+           data-ng-class="{'fc-shut': vocab[f.id].length > FACET_MIN_TO_HIDE && !facetOpen[f.id] && !facetCount(f.id)}"
            data-testid="rr-facet-{{f.id}}">
         <span class="fc-label" title="{{ f.hint }}">{{ f.label }}</span>
         <span class="fc-chips">
@@ -1150,7 +1149,8 @@
               data-ng-attr-title="{{ expandAllOpen() ? 'Expand every row' : 'Collapse every row' }}"
               data-testid="rr-expand-all">
         <span class="rr-caret" data-ng-class="{on: !expandAllOpen()}">&#9656;</span>Expand/Collapse</button>
-      <span class="rr-count" data-ng-if="isLayout('groups')">{{ runsView.length }} of {{ runs.length }} runs shown</span>
+      <span class="rr-count" data-ng-if="isLayout('groups')" data-testid="rr-run-count">{{ runsShown.length }} of {{ runsView.length }} runs shown<span
+            data-ng-if="runsView.length < runs.length"> ({{ runs.length }} in this window)</span></span>
       <span class="rr-count" data-ng-if="isLayout('grid')">{{ deviceGrid.length }} device{{ deviceGrid.length === 1 ? '' : 's' }} in these runs</span>
     </div>
 
@@ -1329,7 +1329,7 @@
          aggregate, with the device as a column. -->
     <div data-ng-if="isLayout('groups')" data-testid="rr-layout-body-groups">
 
-      <div class="rr-run" data-ng-repeat="g in runsView track by g.name"
+      <div class="rr-run" data-ng-repeat="g in runsShown track by g.name"
            data-ng-class="['v-' + g.verdict, {open: isGroupOpen(g)}]"
            data-testid="rr-run">
 
@@ -1578,6 +1578,14 @@
             No step in this run matches the current filters.
           </div>
         </div>
+      </div>
+
+      <!-- The row limit caps what is DRAWN, never what is counted: the
+           summary, charts and exports above already cover every run here. -->
+      <div class="rr-state" data-ng-if="runsShown.length < runsView.length" data-testid="rr-runs-more">
+        {{ runsView.length - runsShown.length }} more run{{ runsView.length - runsShown.length === 1 ? '' : 's' }}
+        in this window, counted in the totals above.
+        <button class="rr-btn" data-ng-click="showMoreRuns()" data-testid="rr-runs-show-more">Show more</button>
       </div>
 
       <!-- An empty list has to say WHICH constraint emptied it, and offer the

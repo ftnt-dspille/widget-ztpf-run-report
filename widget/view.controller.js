@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1051DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1053DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1051DevCtrl", ztpRunReport1051DevCtrl);
+    .controller("ztpRunReport1053DevCtrl", ztpRunReport1053DevCtrl);
 
-  ztpRunReport1051DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce", "$location"];
+  ztpRunReport1053DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce", "$location"];
 
-  function ztpRunReport1051DevCtrl($scope, config, $http, $window, $timeout, $q, $sce, $location) {
+  function ztpRunReport1053DevCtrl($scope, config, $http, $window, $timeout, $q, $sce, $location) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -593,7 +593,9 @@
 
     // ---- ZTPF run list state ---------------------------------------------
     $scope.runs = [];                // run groups in range, facts attached
-    $scope.runsView = [];            // the filtered slice actually rendered
+    $scope.runsView = [];            // the filtered runs -- what every total counts
+    $scope.runsShown = [];           // runsView capped at the row limit -- what the list draws
+    $scope.runRowsExtra = 0;         // rows added by "show more"
     $scope.summary = null;           // recomputed from runsView, always
     $scope.verdictLine = null;
     $scope.stepRows = {};            // run name -> step rows (all of them)
@@ -667,7 +669,7 @@
       "tagVocab", "truncated", "generatedAt", "selected",
       "openGroup", "openDevice", "phases", "phaseState", "phaseError",
       "verdictFilter", "tagFilter", "filter", "range",
-      "facet", "vocab", "facetOpen", "facetsShown", "runs", "runsView", "summary",
+      "facet", "vocab", "facetOpen", "facetsShown", "runs", "runsView", "runsShown", "runRowsExtra", "summary",
       "groupIds",
       "verdictLine", "summaryLines", "narrative", "facetFit",
       "verdictParts", "narrativeParts",
@@ -1187,7 +1189,13 @@
       (res.devices || []).forEach(function (d) {
         if (d && d.name && d.uuid) $scope.deviceIds[d.name] = d.uuid;
       });
-      $scope.groups = groupRows.slice(0, Number($scope.config.runGroupLimit) || 25);
+      // EVERY run group in the window, not the first `runGroupLimit` of them.
+      // Slicing here made the display limit an ANALYSIS limit: the headline,
+      // the charts and every KPI below describe `groups`, so a 2026-08-01 ->
+      // today window on a box with 108 runs reported 25 of them and drew an
+      // empty August -- the 25 newest all fell in the last week. The limit
+      // now caps only the rows the list draws (`runsShown`, applyFilter).
+      $scope.groups = groupRows;
       // The hierarchy is a RESHAPE of the same aggregate, not a second fetch --
       // the cube is already grouped by {device, group, status}. See
       // ztpReport.groupDeviceRows.
@@ -1240,9 +1248,8 @@
       Object.keys($scope.tagFilter).forEach(function (t) {
         if (!live[t]) delete $scope.tagFilter[t];
       });
-      // The FULL count, not the sliced page. "25 of 25 runs" on a box with 328
-      // of them reads as "that is all there is"; the slice is a display limit
-      // (config.runGroupLimit), and the footer has to say so.
+      // The full count in the window. The list draws at most
+      // config.runGroupLimit rows at a time and says so beside the list.
       $scope.runGroupsTotal = groupRows.length;
 
       // Everything downstream counts the SCOPED step set -- the steps the device
@@ -1337,7 +1344,7 @@
       var n = Number($scope.config.autoExpandGroups);
       if (!isFinite(n) || n <= 0) return;
       var opened = 0;
-      ($scope.runsView || []).forEach(function (g) {
+      ($scope.runsShown || []).forEach(function (g) {
         if (opened >= n && g.verdict !== "failed") return;
         if ($scope.openGroup[g.name] === false) return;   // closed on purpose
         $scope.openGroup[g.name] = true;
@@ -1345,6 +1352,16 @@
         opened += 1;
       });
     }
+
+    function runRowCap() {
+      return (Number($scope.config.runGroupLimit) || 25) + ($scope.runRowsExtra || 0);
+    }
+    /** Draw another page of run rows. Totals never change -- they already
+     *  count every run in the window. */
+    $scope.showMoreRuns = function () {
+      $scope.runRowsExtra = ($scope.runRowsExtra || 0) + (Number($scope.config.runGroupLimit) || 25);
+      $scope.runsShown = ($scope.runsView || []).slice(0, runRowCap());
+    };
 
     function applyFilter(opts) {
       $scope.devices = R.filterDevices($scope.allDevices || [], $scope.filter.q, $scope.verdictFilter);
@@ -1362,6 +1379,9 @@
       // "the summary keeps calculating by what is shown" means mechanically
       // -- there is no second source for it to drift from.
       $scope.runsView = R.filterRunGroups($scope.runs || [], $scope.facet, $scope.filter.q);
+      // Only the DRAWN rows are capped; everything computed below still reads
+      // the whole filtered `runsView`.
+      $scope.runsShown = $scope.runsView.slice(0, runRowCap());
       $scope.summary = R.runSummary($scope.runsView);
       // Precomputed, never called from an ng-repeat expression: summaryLines
       // builds a fresh array, and a fresh array per digest is $rootScope:infdig.
@@ -1951,14 +1971,14 @@
           return !$scope.openDeviceRow[d.name];
         });
       }
-      return ($scope.runsView || []).some(function (g) { return !$scope.openGroup[g.name]; });
+      return ($scope.runsShown || []).some(function (g) { return !$scope.openGroup[g.name]; });
     };
     $scope.expandCollapseAll = function () {
       if ($scope.isLayout("grid")) $scope.expandAllDevices();
       else $scope.expandAllGroups();
     };
     $scope.expandAllGroups = function () {
-      var rows = $scope.isLayout("groups") ? ($scope.runsView || []) : ($scope.treeView || []);
+      var rows = $scope.isLayout("groups") ? ($scope.runsShown || []) : ($scope.treeView || []);
       var open = rows.some(function (g) { return !$scope.openGroup[g.name]; });
       rows.forEach(function (g) {
         $scope.openGroup[g.name] = open;
