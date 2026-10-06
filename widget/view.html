@@ -8,7 +8,7 @@
 <!-- Pure aggregation/CSV/chart-geometry module (namespace global, no define()).
      Path prefix is <name>-<version>/widgetAssets/...; `widget bump` rewrites the
      version segment (lint `stale-version-ref` flags a mismatch). -->
-<script src="ztpRunReport-1.0.53/widgetAssets/js/ztpReport.js"></script>
+<script src="ztpRunReport-1.0.55/widgetAssets/js/ztpReport.js"></script>
 <style>
 /* Inlined, not <link>: Angular $compile does not load <link> tags in templates,
    and the harness auto-injects only widgetAssets .js.
@@ -318,6 +318,8 @@
 .ztp-rr .verdict-pending { background: rgba(128,128,128,.16); color: var(--rr-wait); }
 .ztp-rr .verdict-healthy { background: rgba(53,201,138,.15); color: var(--rr-ok); }
 .ztp-rr .verdict-exception { background: rgba(240,166,58,.16); color: var(--rr-exc); }
+.ztp-rr .verdict-cancelled { background: rgba(128,128,128,.18); color: #9aa0a6; }
+.ztp-rr .verdict-unknown { background: rgba(154,160,166,.15); color: #9aa0a6; }
 .ztp-rr .verdict-no-data { background: rgba(128,128,128,.15); opacity: .8; }
 .ztp-rr .num-warn { color: var(--rr-exc); font-weight: 700; }
 .ztp-rr .rr-kpi.rr-warnk { border-color: rgba(240,166,58,.5); background: rgba(240,166,58,.08); }
@@ -696,13 +698,16 @@
 .ztp-rr table.rr-steps .ell { display: inline-block; max-width: 100%; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .ztp-rr table.rr-steps .c-dev { max-width: 150px; }
-/* NOT capped. The table has no table-layout: fixed, so an auto-layout column
+/* Step name and automation action share the leftover width equally (26% each,
+   max-width:0 makes % widths truncate in auto layout). The table has no table-layout: fixed, so an auto-layout column
    already grows to its content up to whatever room the row has left once
    every OTHER column has taken its own (1%-idiom or capped) share -- and the
    step name is the one column an operator actually reads start to finish, so
    it should get that leftover width, not a guessed pixel ceiling that leaves
    it truncating into "..." beside a mostly-empty Automation Action column. */
-.ztp-rr table.rr-steps .c-act { max-width: 190px; }
+.ztp-rr table.rr-steps .c-step, .ztp-rr table.rr-steps .c-act { width: 26%; max-width: 0; white-space: nowrap; }
+/* Leave room for the open-record arrow so it stays on the same line. */
+.ztp-rr table.rr-steps .c-act .ell { max-width: calc(100% - 18px); }
 .ztp-rr table.rr-steps .c-trg { max-width: 160px; }
 .ztp-rr table.rr-steps .c-when { width: 1%; white-space: nowrap; opacity: .8; }
 /* ---- Run Automation panel ---------------------------------------------
@@ -822,8 +827,8 @@
 
   <!-- RUN AUTOMATION. Pick devices; the playbook asks for the rest (profile,
        whether to run straight away) through its own prompt. -->
-  <div class="rr-auto" data-ng-if="auto.open" data-testid="rr-auto-panel">
-    <div class="rr-auto-head">
+  <div class="rr-auto" data-ng-if="auto.open" data-ng-class="{minimized: auto.minimized}" data-testid="rr-auto-panel">
+    <div class="rr-auto-head" data-ng-if="!auto.minimized">
       <span class="ttl">Run automation on {{ config.automationDeviceStatus }} devices</span>
       <input type="search" placeholder="Search name, IP, platform"
              data-ng-model="auto.search" data-ng-disabled="auto.loading || !auto.devices.length"
@@ -833,10 +838,10 @@
       <button class="rr-btn rr-btn-sm" data-ng-click="autoSelectAll(false)"
               data-ng-disabled="!autoSelected().length" data-testid="rr-auto-none">None</button>
     </div>
-    <div class="rr-auto-msg" data-ng-if="auto.loading" data-testid="rr-auto-loading">Loading devices...</div>
-    <div class="rr-auto-msg" data-ng-if="!auto.loading && !auto.error && !auto.devices.length"
+    <div class="rr-auto-msg" data-ng-if="!auto.minimized && auto.loading" data-testid="rr-auto-loading">Loading devices...</div>
+    <div class="rr-auto-msg" data-ng-if="!auto.minimized && !auto.loading && !auto.error && !auto.devices.length"
          data-testid="rr-auto-empty">No {{ config.automationDeviceStatus }} devices that are not already running.</div>
-    <div class="rr-auto-list" data-ng-if="!auto.loading && auto.devices.length">
+    <div class="rr-auto-list" data-ng-if="!auto.minimized && !auto.loading && auto.devices.length">
       <label class="rr-auto-row" data-ng-repeat="d in autoVisible() track by d.uuid"
              data-testid="rr-auto-device">
         <input type="checkbox" data-ng-model="auto.selected[d.uuid]"
@@ -849,11 +854,17 @@
       <div class="rr-auto-msg" data-ng-if="!autoVisible().length">Nothing matches "{{ auto.search }}".</div>
     </div>
     <div class="rr-auto-msg err" data-ng-if="auto.error" data-testid="rr-auto-error">{{ auto.error }}</div>
+    <!-- Minimized after a successful dispatch: this is the only line left in
+         the panel, with a way back to full size for another batch. -->
     <div class="rr-auto-msg ok" data-ng-if="auto.done" data-testid="rr-auto-done">
       Started "{{ auto.done.playbook }}" on {{ auto.done.count }} device{{ auto.done.count === 1 ? '' : 's' }}.
       It will ask for the automation profile next.
+      <button class="rr-btn rr-btn-sm" data-ng-if="auto.minimized" data-ng-click="expandAutomation()"
+              data-testid="rr-auto-expand">Run more</button>
+      <button class="rr-btn rr-btn-sm" data-ng-if="auto.minimized" data-ng-click="closeAutomation()"
+              data-testid="rr-auto-cancel-min">Close</button>
     </div>
-    <div class="rr-auto-foot">
+    <div class="rr-auto-foot" data-ng-if="!auto.minimized">
       <span class="count" data-testid="rr-auto-count">{{ autoSelected().length }} of {{ auto.devices.length }} selected</span>
       <button class="rr-btn" data-ng-click="closeAutomation()" data-testid="rr-auto-cancel">Close</button>
       <button class="rr-btn primary" data-ng-click="runAutomation()"
@@ -1488,7 +1499,7 @@
                     title="Open Record" data-testid="rr-step-link"><span
                     class="stepno mono">{{ st.stepNumber }}</span><span class="rr-open">&#8599;</span></a><span
                     class="stepno mono" data-ng-if="!stepUrl(st)">{{ st.stepNumber }}</span></td>
-                <td class="c-step ell" title="{{ st.name }}">{{ st.name }}</td>
+                <td class="c-step" title="{{ st.name }}"><span class="ell">{{ st.name }}</span></td>
                 <td class="c-act">
                   <button class="cell-filter ell" data-ng-click="facetToggle('action', st.action)"
                           data-ng-class="{on: facetOn('action', st.action)}"
@@ -1779,7 +1790,7 @@
                     title="Open Record" data-testid="rr-device-step-link"><span
                     class="stepno mono">{{ st.stepNumber }}</span><span class="rr-open">&#8599;</span></a><span
                     class="stepno mono" data-ng-if="!stepUrl(st)">{{ st.stepNumber }}</span></td>
-                <td class="c-step ell" title="{{ st.name }}">{{ st.name }}</td>
+                <td class="c-step" title="{{ st.name }}"><span class="ell">{{ st.name }}</span></td>
                 <td class="c-act">
                   <button class="cell-filter ell" data-ng-click="facetToggle('action', st.action)"
                           data-ng-class="{on: facetOn('action', st.action)}"

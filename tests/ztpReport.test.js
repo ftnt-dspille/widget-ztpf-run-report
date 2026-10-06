@@ -1292,6 +1292,13 @@ describe("a run group's verdict is its OWN status field", () => {
     expect(R.groupStatusVerdict("In Progress")).toBe("running");
   });
 
+  test("the run group's Fail/Abort Detected spellings are not UNKNOWN", () => {
+    expect(R.groupStatusVerdict("Fail Detected")).toBe("failed");
+    expect(R.groupStatusVerdict({ itemValue: "Abort Detected" })).toBe("cancelled");
+    // ztpfRunning still wins over any status
+    expect(R.runVerdict({ running: true, status: "Fail Detected" })).toBe("running");
+  });
+
   test("a status no synonym covers is its own state, never progress", () => {
     expect(R.groupStatusVerdict("Superseded")).toBe("unknown");
     expect(R.VERDICT.unknown).toBeDefined();

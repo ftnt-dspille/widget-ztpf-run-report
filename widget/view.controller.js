@@ -4,7 +4,7 @@
    Copyright end */
 "use strict";
 // VIEW controller. The harness/SOAR resolves the controller name as
-// `<name><numericVersion>DevCtrl` -- ztpRunReport1053DevCtrl for v1.0.0.
+// `<name><numericVersion>DevCtrl` -- ztpRunReport1055DevCtrl for v1.0.0.
 // `widget bump` rewrites this suffix on a version change; never hand-edit it.
 //
 // A fleet-level report over the ZTPf2 modules: every device, what its latest
@@ -17,11 +17,11 @@
 (function () {
   angular
     .module("cybersponse")
-    .controller("ztpRunReport1053DevCtrl", ztpRunReport1053DevCtrl);
+    .controller("ztpRunReport1055DevCtrl", ztpRunReport1055DevCtrl);
 
-  ztpRunReport1053DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce", "$location"];
+  ztpRunReport1055DevCtrl.$inject = ["$scope", "config", "$http", "$window", "$timeout", "$q", "$sce", "$location"];
 
-  function ztpRunReport1053DevCtrl($scope, config, $http, $window, $timeout, $q, $sce, $location) {
+  function ztpRunReport1055DevCtrl($scope, config, $http, $window, $timeout, $q, $sce, $location) {
     var R = $window.ztpReport;
     var DEVICE_MODULE = "ztpf_devices";
     var STEP_MODULE = "ztpf_device_automation_steps";
@@ -2820,7 +2820,7 @@
 
     $scope.openAutomation = function () {
       $scope.auto = { open: true, loading: true, error: null, done: null,
-                      devices: [], selected: {}, search: "" };
+                      minimized: false, devices: [], selected: {}, search: "" };
       var status = $scope.config.automationDeviceStatus || "Ok";
       $http.post("/api/query/" + DEVICE_MODULE + "?$limit=1000", R.automationDeviceQuery(status))
         .then(function (resp) {
@@ -2832,6 +2832,8 @@
     };
 
     $scope.closeAutomation = function () { $scope.auto = { open: false }; };
+
+    $scope.expandAutomation = function () { $scope.auto.minimized = false; };
 
     $scope.autoVisible = function () {
       return ($scope.auto.devices || []).filter(function (d) {
@@ -2873,6 +2875,12 @@
       }).then(function () {
         $scope.auto.done = { count: picked.length, playbook: name };
         $scope.auto.selected = {};
+        // The dispatch succeeded -- minimize the picker (search box, device
+        // list, All/None) so the confirmation and the run list underneath,
+        // where the new run is about to show up, are what's on screen. The
+        // panel itself stays open (the confirmation lives inside it); the
+        // header button re-opens it full-size for another batch.
+        $scope.auto.minimized = true;
       }, function (err) {
         $scope.auto.error = "Could not start \"" + name + "\": " + httpMessage(err);
       }).finally(function () { $scope.auto.running = false; });

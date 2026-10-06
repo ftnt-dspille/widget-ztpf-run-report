@@ -64,6 +64,10 @@
     "canceled": "Cancelled", "cancelled": "Cancelled",
     "complete": "Complete",  "completed": "Complete",
     "fail": "Fail",          "failed": "Fail",       "failure": "Fail",
+    // The run group's own picklist spells its outcomes "Fail Detected" /
+    // "Abort Detected" (live-verified); unmapped, both badged UNKNOWN.
+    "fail detected": "Fail", "abort detected": "Cancelled",
+    "aborted": "Cancelled",
     "running": "Running",    "in progress": "Running", "inprogress": "Running",
     "queued": "Queued",      "pending": "Queued",
     "ready": "Ready",        "new": "New",
@@ -2144,6 +2148,11 @@
    *  outrank progress, progress outranks done -- the precedence the rest of
    *  the widget already uses, one level down. */
   function runVerdict(g) {
+    // ztpfRunning WINS OVER EVERYTHING. It is the automation's own live flag,
+    // set for the duration of the run and cleared when it's done -- while it's
+    // set the group is running regardless of what its status picklist (which
+    // can lag, or hold a spelling the verdict table doesn't map) says.
+    if (g && g.running) return "running";
     // THE RUN GROUP'S OWN STATUS WINS. It is the outcome the platform decided
     // on for this run, and every other reading here is an inference from the
     // steps underneath it. Inferring was the bug: a group at 5 of 5 steps,
@@ -2156,7 +2165,6 @@
     // used one level down.
     var t = (g && g.steps) || {};
     if (t.failed > 0) return "failed";
-    if (g && g.running) return "running";
     if (t.running > 0 || t.pending > 0) return "running";
     if (t.exceptions > 0) return "exception";
     // Steps whose status no synonym covers are NOT progress. Counting them as

@@ -20,7 +20,7 @@ const fs = require('fs');
 const { test, expect } = require('@playwright/test');
 const { waitForRender } = require('../../../../fortisoar-widget-harness/tests/e2e/_render');
 
-const HARNESS = 'http://localhost:14401';
+const HARNESS = `http://localhost:${Number(process.env.E2E_BASE_PORT) || 14401}`;
 const FIX = (n) => JSON.parse(fs.readFileSync(path.resolve(
   __dirname, '../../widget/widgetAssets/fixtures/api3/' + n + '.json'), 'utf8'));
 const DEVICES = FIX('ztpf_devices');
@@ -695,22 +695,22 @@ test.describe('ztpRunReport', () => {
   // -------------------------------------------------------------------------
   // The run group's own status, and the step's own done flag.
   // -------------------------------------------------------------------------
-  test('a run stamped Complete is not badged IN PROGRESS by a stale queue row', async ({ page }) => {
-    // THE BUG THIS REPLACES, end to end: the fixture's newest run is
-    // ztpfRunning true with a step still open, which used to be enough to
-    // badge it in progress. The group's own status says Complete.
+  test('ztpfRunning wins over the status stamp, live -- status wins once ztpfRunning clears', async ({ page }) => {
+    // The fixture's newest run (index 0) carries ztpfRunning true; the other
+    // (index 1) does not. ztpfRunning is the automation's own live flag, so a
+    // run still flagged running reads "In progress" even once its status
+    // picklist has been stamped Complete -- the platform can stamp status
+    // slightly ahead of clearing the flag. Once ztpfRunning is false, the
+    // group's own status is the authority.
     await mount(page, { __groupStatus: 'Complete' });
     const verdicts = page.getByTestId('rr-run-verdict');
-    await expect(verdicts.first()).toHaveText('Complete');
-    const count = await verdicts.count();
-    for (let i = 0; i < count; i += 1) {
-      await expect(verdicts.nth(i)).toHaveText('Complete');
-    }
+    await expect(verdicts.nth(0)).toHaveText('In progress');
+    await expect(verdicts.nth(1)).toHaveText('Complete');
   });
 
-  test('a run stamped Fail is a failure however its steps look', async ({ page }) => {
+  test('a run stamped Fail is a failure however its steps look, once ztpfRunning is clear', async ({ page }) => {
     await mount(page, { __groupStatus: 'Fail' });
-    await expect(page.getByTestId('rr-run-verdict').first()).toHaveText('Failed');
+    await expect(page.getByTestId('rr-run-verdict').nth(1)).toHaveText('Failed');
   });
 
   test('steps in flight counts the done flag, not the status vocabulary', async ({ page }) => {
@@ -721,9 +721,10 @@ test.describe('ztpRunReport', () => {
     // flag, not a guess from any status.
     await mount(page, { __groupStatus: 'Complete' });
     await expect(page.getByTestId('rr-fact-inFlight').locator('.f-n')).toHaveText('9');
-    // ...and the runs are still Complete, because that is the group's own
-    // status -- the two readings are independent on purpose.
-    await expect(page.getByTestId('rr-run-verdict').first()).toHaveText('Complete');
+    // ...and the non-running run is still Complete, because that is the
+    // group's own status once ztpfRunning is clear -- the two readings are
+    // independent on purpose.
+    await expect(page.getByTestId('rr-run-verdict').nth(1)).toHaveText('Complete');
   });
 
   test('the summary counts run groups done and running separately', async ({ page }) => {
@@ -1026,9 +1027,11 @@ test.describe('ztpRunReport', () => {
     // smaller than the reported one draws a bar past its own end.
     await expect(first).toContainText('14/24 steps');
     await expect(first).toContainText('58%');
-    // A run that is most of the way through and has failed a step is not a
-    // healthy run at 58%, and the verdict says so.
-    await expect(first.getByTestId('rr-run-verdict').first()).toContainText('Failed');
+    // This run is still flagged ztpfRunning, so its verdict reads "In
+    // progress" -- the live flag wins over any step-derived reading -- while
+    // the step-level facts underneath it still surface the failure and the
+    // exception on their own counters.
+    await expect(first.getByTestId('rr-run-verdict').first()).toContainText('In progress');
     await expect(first).toContainText('1 failed');
     await expect(first).toContainText('1 exc');
   });
@@ -1126,6 +1129,22 @@ test.describe('ztpRunReport', () => {
     for (const id of ['rr-step-link', 'rr-step-device-link', 'rr-step-action-link']) {
       await expect(st.getByTestId(id)).toHaveAttribute('title', 'Open Record');
     }
+  });
+
+  test('step name and automation action get similar width; action arrow stays on its line', async ({ page }) => {
+    await page.setViewportSize({ width: 1870, height: 900 });
+    await mount(page);
+    const st = page.getByTestId('rr-step').first();
+    const m = await st.evaluate((tr) => {
+      const w = (sel) => tr.querySelector(sel).getBoundingClientRect();
+      const btn = tr.querySelector('[data-testid="rr-step-action"]').getBoundingClientRect();
+      const arrow = tr.querySelector('[data-testid="rr-step-action-link"]').getBoundingClientRect();
+      return { step: w('.c-step').width, act: w('.c-act').width,
+               sameLine: Math.abs(btn.top - arrow.top) < btn.height };
+    });
+    expect(Math.abs(m.step - m.act)).toBeLessThanOrEqual(2);
+    expect(m.sameLine).toBe(true);
+    await expect(st.locator('.c-step')).toHaveAttribute('title', /.+/);
   });
 
   test('clicking a deep link does not also collapse the row it sits on', async ({ page, context }) => {
@@ -1612,8 +1631,28 @@ test.describe('ztpRunReport', () => {
       records: ['/api/3/ztpf_devices/u-a', '/api/3/ztpf_devices/u-b']
     });
 
-    await page.getByTestId('rr-auto-cancel').click();
+    // A successful dispatch minimizes the picker -- the device list, search
+    // and All/None controls are gone, and the run list underneath (where the
+    // new run is about to show up) is what's on screen. The confirmation and
+    // its own Close/Run more controls are what's left.
+    await expect(panel.getByTestId('rr-auto-device')).toHaveCount(0);
+    await expect(page.getByTestId('rr-auto-search')).toHaveCount(0);
+    await page.getByTestId('rr-auto-cancel-min').click();
     await expect(panel).toHaveCount(0);
+  });
+
+  test('minimized Run Automation reopens full-size for another batch', async ({ page }) => {
+    await page.setViewportSize({ width: 2200, height: 900 });
+    await mount(page, {});
+    await routeAutomation(page);
+    await page.getByTestId('rr-run-automation').click();
+    await page.getByTestId('rr-auto-all').click();
+    await page.getByTestId('rr-auto-run').click();
+    await expect(page.getByTestId('rr-auto-done')).toBeVisible();
+    await expect(page.getByTestId('rr-auto-device')).toHaveCount(0);
+
+    await page.getByTestId('rr-auto-expand').click();
+    await expect(page.getByTestId('rr-auto-device')).toHaveCount(3);
   });
 
   test('Run Automation can be turned off in the config', async ({ page }) => {
