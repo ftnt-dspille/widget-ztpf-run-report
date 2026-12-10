@@ -1,0 +1,15 @@
+name: release
+
+# Push a v<major>.<minor>.<patch> tag to release: the tag sets the version, runs the tests, publishes a
+# GitHub release and uploads the update to soarshelf. See soarshelf CONTRIBUTING.md.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+jobs:
+  release:
+    uses: ftnt-dspille/soarshelf/.github/workflows/release-widget.yml@main
+    with:
+      item: ztpf-run-report
+    secrets:
+      SOARSHELF_TOKEN: ${{ secrets.SOARSHELF_TOKEN }}
