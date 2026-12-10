@@ -8,8 +8,9 @@ on:
 
 jobs:
   release:
+    permissions:
+      contents: write   # commit the version, create the GitHub release
+      id-token: write   # trusted publishing to soarshelf: no stored secret
     uses: ftnt-dspille/soarshelf/.github/workflows/release-widget.yml@main
     with:
       item: ztpf-run-report
-    secrets:
-      SOARSHELF_TOKEN: ${{ secrets.SOARSHELF_TOKEN }}
