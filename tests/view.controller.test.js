@@ -18,7 +18,7 @@ window.ztpReport = require("../widget/widgetAssets/js/ztpReport.js");
 angular.module("cybersponse", []); // eslint-disable-line no-undef
 require("../widget/view.controller.js");
 
-const CTRL_NAME = "ztpRunReport1055DevCtrl";
+const CTRL_NAME = "ztpRunReport1056DevCtrl";
 const ngModule = window.angular.mock.module; // eslint-disable-line no-undef
 const ngInject = window.angular.mock.inject; // eslint-disable-line no-undef
 
@@ -514,7 +514,7 @@ describe("ztpRunReport view controller", () => {
   test("a cold mount with no config still renders", () => {
     // A drawer cold-mount can pass nothing at all.
     const { $scope } = boot(null);
-    expect($scope.config.title).toBe("ZTP Run Report");
+    expect($scope.config.title).toBe("ZTPF Run Report");
     expect($scope.devices).toHaveLength(2);
   });
 });

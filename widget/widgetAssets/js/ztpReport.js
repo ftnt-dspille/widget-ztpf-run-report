@@ -8,7 +8,7 @@
 // (devices, steps, run groups), so the aggregation, the failure roll-up, the
 // chart geometry and the CSV can all be exercised headless in jest.
 //
-// Field names are confirmed against a live 8.0 box carrying the ZTPf2 modules:
+// Field names are confirmed against a live 8.0 box carrying the ZTPF modules:
 //   ztpf_devices             name, managementIP, platform, firmware,
 //                            connectionStatus, configStatus, ztpfRunning,
 //                            ztpfArtifacts.ztfGroup, ztpfManagers.name
@@ -391,7 +391,7 @@
   /** The grid card's ribbon, DERIVED rather than read per step.
    *  An aggregate knows how many steps are in each state but not which step is
    *  which -- except for the failures, whose real stepNumbers come from the
-   *  detail fetch. ZTP steps execute in order, so the honest reconstruction is:
+   *  detail fetch. ZTPF steps execute in order, so the honest reconstruction is:
    *  pin each known failure at its own position, then fill the rest
    *  complete -> running -> queued, which is the order a sequential pipeline
    *  actually progresses through. The failure positions are real; the
@@ -632,7 +632,7 @@
   R.runGroupRowsFromAggregate = runGroupRowsFromAggregate;
 
   // ---- group -> device -> phase hierarchy --------------------------------
-  /** The run group is the unit people actually dispatch: one ZTP run pushes a
+  /** The run group is the unit people actually dispatch: one ZTPF run pushes a
    *  batch of devices, and the question afterwards is "how did THAT run go, and
    *  which of its devices are stuck where". The flat device table answered a
    *  different question -- "what is wrong anywhere in the fleet" -- and buried
@@ -1256,7 +1256,7 @@
   // ---- time range --------------------------------------------------------
   /** The ranges offered above the run list. `days: 0` means no date filter.
    *
-   *  A ZTP operator reads this board to see what the last batch did, and a run
+   *  A ZTPF operator reads this board to see what the last batch did, and a run
    *  from six weeks ago is noise in that question -- but the widget shipped
    *  with no date axis at all, so the list was "the newest N runs" for whatever
    *  N the row limit happened to be, which answers a different question on a
@@ -1393,7 +1393,7 @@
         name: r.name, total: r.total, failed: r.failed, verdict: r.verdict,
         segments: [
           // Deliberately the VERDICT palette, not the raw picklist colors. The
-          // ZTP picklist ships pure #ff0000 for Fail and a magenta Queued, so a
+          // ZTPF picklist ships pure #ff0000 for Fail and a magenta Queued, so a
           // bar of mostly-queued steps screamed as loudly as a failing one.
           // Here colour means one thing: red = act, blue = moving, grey =
           // waiting, green = done.

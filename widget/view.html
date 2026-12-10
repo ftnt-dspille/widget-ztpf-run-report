@@ -15,7 +15,7 @@
 
    ONE palette and ONE type ramp, as custom properties. The widget used to run
    two colour systems side by side -- neutral chrome for its own furniture, and
-   the raw ZTP picklist colours (pure #ff0000, a magenta Queued) inside the
+   the raw ZTPF picklist colours (pure #ff0000, a magenta Queued) inside the
    charts -- so a fleet that was merely QUEUED looked as alarming as one that
    had failed. Here colour carries exactly one meaning:
        red   = a device needs a human      grey  = waiting, nothing wrong
@@ -551,7 +551,7 @@
 .ztp-rr .dl-nums { font-size: var(--rr-t-micro); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ztp-rr .dl-fail { font-size: var(--rr-t-micro); color: var(--rr-fail); padding: 0 14px 7px 42px; margin-top: -3px; line-height: 1.4; }
 
-/* LEVEL 3: the phases. Numbered, because ZTP steps are ordered and the order
+/* LEVEL 3: the phases. Numbered, because ZTPF steps are ordered and the order
    is the story -- which one it got to before it stopped.
    COLUMNS, because a single column put one step name on the left of a 2000px
    row and its status on the right, with 1500px of nothing in between, and an
@@ -877,7 +877,7 @@
        button that did nothing. -->
   <div class="rr-state rr-busy" data-ng-if="exportNote" data-testid="rr-export-note">{{ exportNote }}</div>
 
-  <div class="rr-state" data-ng-if="loading" data-testid="rr-loading">Loading ZTP fleet data...</div>
+  <div class="rr-state" data-ng-if="loading" data-testid="rr-loading">Loading ZTPF fleet data...</div>
 
   <div class="rr-error" data-ng-if="error" data-testid="rr-error">{{ error }}</div>
 
@@ -1328,7 +1328,7 @@
     </div>
 
     <!-- ================= RUNS (run group -> steps) ================= -->
-    <!-- The default layout, and the one the widget is really for. A ZTP device
+    <!-- The default layout, and the one the widget is really for. A ZTPF device
          is almost never dispatched alone: an operator pushes a run group of
          them and then wants to know how THAT batch went.
 
